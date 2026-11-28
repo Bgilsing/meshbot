@@ -116,12 +116,18 @@ def tool_rules(channel: dict, max_calls: int) -> str:
         out.append("- When someone asks for something you can't do (no tool or data for it) but that could "
                    "plausibly be built, call request_feature once with a short summary and details, then tell "
                    "them you've logged it for the developer to review. Don't promise it will be built. Don't log "
-                   "things you can already do.")
+                   "things you can already do. Details describe only the feature itself: never who asked, their "
+                   "name or callsign, or which channel.")
         url = channel.get("_features_url")
         if url:
             out.append(f"- The public feature request list is at {url.rstrip('/')}/ . When you log a request, "
                        "include the link the tool gives you. Share the list's link whenever someone asks about "
                        "feature requests or what's planned.")
+    if "add_feature_note" in names:
+        out.append("- When someone adds detail to a feature request that is already logged (e.g. 'add to #3: ...'), "
+                   "call add_feature_note with the request number and the detail. If they mean the request just "
+                   "logged in this thread, use that number. Don't create a new request for added detail. The note "
+                   "describes only the feature, never who asked, their name or callsign, or which channel.")
     if "send_advert" in names:
         out.append("- send_advert broadcasts your advert so nodes can add you as a contact and send you direct "
                    "messages. Call it only when someone asks you to advert / advertise / announce yourself, then "
@@ -216,6 +222,7 @@ class Brain:
         self.meshtools = None  # set by Bot (needs the companion connection)
         self.advert_hook = None  # set by Bot: async (channel) -> (text, meta)
         self.feature_hook = None  # set by Bot: async (channel, args) -> (text, meta)
+        self.feature_note_hook = None  # set by Bot: async (channel, args) -> (text, meta)
         self.hass = HassTools(self)
         self.callsigns = CallsignLookup(cfg, lambda: self.client)
 
@@ -395,6 +402,10 @@ class Brain:
             if self.feature_hook is None:
                 raise T.ToolError("feature requests are not available")
             return await self.feature_hook(channel or {}, args)
+        if name == "add_feature_note":
+            if self.feature_note_hook is None:
+                raise T.ToolError("feature requests are not available")
+            return await self.feature_note_hook(channel or {}, args)
         if name == "callsign_lookup":
             return await self.callsigns.lookup(str(args.get("callsign") or ""))
         if name in T.MESH_TOOLS:

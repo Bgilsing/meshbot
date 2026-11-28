@@ -378,9 +378,20 @@ DEFS["request_feature"] = {
                    "integration or setting). Not for things you can already do, impossible or harmful requests.",
     "parameters": {"type": "object", "properties": {
         "summary": {"type": "string", "description": "Short title, e.g. 'Lightning strike alerts near a node'"},
-        "details": {"type": "string", "description": "What was asked, what it would need (data source, "
-                                                     "behaviour), and why it would help. A few sentences."}},
+        "details": {"type": "string", "description": "The feature itself: what it would do, what it would need "
+                                                     "(data source, behaviour), and why it would help. A few "
+                                                     "sentences. Never who asked, their name or callsign, or "
+                                                     "which channel."}},
         "required": ["summary", "details"]}}
+
+DEFS["add_feature_note"] = {
+    "description": "Add more detail to a feature request that is already logged (by number, e.g. #3), instead of "
+                   "logging a new one.",
+    "parameters": {"type": "object", "properties": {
+        "id": {"type": "integer", "description": "The feature request number"},
+        "note": {"type": "string", "description": "The added detail about the feature itself. Never who asked, "
+                                                  "their name or callsign, or which channel."}},
+        "required": ["id", "note"]}}
 
 DEFS["send_advert"] = {
     "description": "Broadcast the bot's advert now, so nodes can add it as a contact and DM it. Only when someone "
@@ -404,6 +415,8 @@ def enabled_tools(channel: dict) -> list[str]:
         names.append("send_advert")
     if channel.get("feature_requests"):
         names.append("request_feature")
+    if channel.get("feature_requests"):
+        names.append("add_feature_note")
     return names
 
 
@@ -419,6 +432,8 @@ def summarize_args(name: str, args: dict) -> str:
         if args.get("live"):
             bits.append("live")
         return " ".join(bits)[:200]
+    if name == "add_feature_note":
+        return f"#{args.get('id')} {args.get('note') or ''}".strip()[:200]
     return str(args.get("query") or args.get("url") or args.get("location") or args.get("callsign")
                or args.get("summary") or "")[:200]
 

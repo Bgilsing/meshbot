@@ -15,7 +15,7 @@ from .brain import Brain, Decision
 from .compress import blen, clean, fit, paginate, part_budget
 from . import tools as T
 from .config import DATA, Config, atomic_write, bootstrap, is_dm, load_prompt
-from .features import FeatureList
+from .features import FeatureList, asks
 from .history import History, Msg
 from .mesh import Incoming, Mesh
 from .meshdata import MeshTools
@@ -79,6 +79,7 @@ class Bot:
         self.brain.advert_hook = self.request_advert
         self.features = FeatureList(DATA / "features.json")
         self.brain.feature_hook = self.log_feature
+        self.brain.feature_note_hook = self.note_feature
 
     # ---------- small persistent state ----------
     def _load_state(self) -> dict:
@@ -375,7 +376,7 @@ class Bot:
                                         str(ch.get("name") or ""), str(ch.get("_asked") or ""))
         except ValueError as e:
             raise T.ToolError(str(e))
-        n = len(it["requests"])
+        n = asks(it)
         log.info("feature request #%d %s: %s", it["id"], "logged" if new else f"+1 ({n} asks)", it["summary"])
         text = (f"Logged as feature request #{it['id']} for the developer to review." if new else
                 f"Already on the list as #{it['id']} ({it['summary']}); added this ask ({n} so far).")
@@ -383,6 +384,28 @@ class Bot:
         if url:
             text += f" They can follow it online at {url} - include this link in your reply."
         return text, {"id": it["id"], "new": new, "url": url}
+
+    async def note_feature(self, ch: dict, args: dict) -> tuple[str, dict]:
+        """The add_feature_note model tool: more detail on a logged request. A dry run in the Playground/replay."""
+        try:
+            fid = int(args.get("id"))
+        except (TypeError, ValueError):
+            raise T.ToolError("id must be a feature request number")
+        if ch.get("_dry_run"):
+            return f"Would add a note to #{fid} (playground: not saved).", {"dry_run": True, "id": fid}
+        try:
+            it = self.features.add_note(fid, str(args.get("note") or ""), str(ch.get("_sender") or ""),
+                                        str(ch.get("name") or ""))
+        except KeyError:
+            raise T.ToolError(f"there is no feature request #{fid}")
+        except ValueError as e:
+            raise T.ToolError(str(e))
+        log.info("feature request #%d: note added", fid)
+        text = f"Added the note to feature request #{fid} ({it['summary']})."
+        url = self.feature_url(fid)
+        if url:
+            text += f" They can follow it online at {url} - include this link in your reply."
+        return text, {"id": fid, "url": url}
 
     def feature_url(self, fid: int | None = None) -> str:
         """The public feature list (Settings > Feature requests > Public page URL), optionally at one request."""

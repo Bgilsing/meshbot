@@ -295,13 +295,14 @@ TABS.features = async main => {
     const details = h("textarea", { style: "min-height:90px" }); details.value = it.details || "";
     const notes = h("textarea", { style: "min-height:50px", placeholder: "Your notes (included in the issue, never public)" }); notes.value = it.notes || "";
     const pub = h("input", { type: "checkbox", checked: it.public !== false, onchange: () => save(it, { public: pub.checked }, pub.checked ? "Shown publicly" : "Hidden from the public page") });
-    const asks = (it.requests || []).slice().reverse();
+    const reqs = (it.requests || []).slice().reverse(), nAsks = reqs.filter(r => !r.note).length;  // notes aren't asks
     return h("div", { class: "card" },
       h("h2", {}, h("span", {}, `#${it.id} ${it.summary}`),
         h("span", { class: "row" }, h("span", { class: "badge " + (it.status === "new" ? "shadow" : it.status === "done" ? "sent" : "silent") }, it.status),
-          h("span", { class: "muted small" }, `${asks.length} ask${asks.length === 1 ? "" : "s"} · ${ago(it.updated)}`))),
+          h("span", { class: "muted small" }, `${nAsks} ask${nAsks === 1 ? "" : "s"} · ${ago(it.updated)}`))),
       h("details", {}, h("summary", {}, "Who asked"),
-        ...asks.map(r => h("div", { class: "small" }, h("b", {}, r.sender || "?"), ` in ${r.channel || "?"} · ${fmtDT(r.time)}: `, h("span", { class: "muted" }, r.text || "")))),
+        ...reqs.map(r => h("div", { class: "small" }, r.note ? h("span", { class: "badge silent", style: "margin-right:6px" }, "note") : "",
+          h("b", {}, r.sender || "?"), ` in ${r.channel || "?"} · ${fmtDT(r.time)}: `, h("span", { class: "muted" }, r.text || "")))),
       h("div", { class: "grid2", style: "margin-top:8px" },
         h("label", {}, "Title"), summary, h("label", {}, "Details"), details, h("label", {}, "Notes"), notes, h("label", {}, "Status"), status,
         h("label", {}, "Public"), h("label", { class: "row" }, pub, h("span", { class: "muted small" }, it.status === "declined" ? "Declined requests are never public." : "Show on the public feature list"))),

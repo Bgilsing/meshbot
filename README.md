@@ -147,6 +147,10 @@ CLI replay: `docker compose exec meshbot python -m app.replay --last 20 --change
   for the developer. It never promises the feature. Switched per channel and for DMs with "Log feature requests"
   (on by default).
 - A request that matches an open one adds another ask to it instead of making a duplicate.
+- People can add detail to a logged request ("add to #3: it should also work in DMs"); the model calls
+  `add_feature_note`, which appends it to the details. A note isn't counted as another ask, and closed (declined or
+  done) requests take no notes. Request details describe only the feature, never who asked: the model is told so,
+  and the issue link and public page also strip requesters' names (and a "Requested by ... via ...:" lead-in).
 - The **Features** tab lists them, with a count of new ones on the tab. You can edit the title and details, add
   notes, set a status (new, approved, submitted, declined, done) or delete one. "Submit as issue" opens a
   pre-filled GitHub issue (Settings > Feature requests > New issue URL) and marks it submitted. The issue carries

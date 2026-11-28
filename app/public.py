@@ -13,6 +13,8 @@ from pathlib import Path
 
 from aiohttp import web
 
+from .features import asks as ask_count, scrub
+
 log = logging.getLogger("meshbot.public")
 BOT = web.AppKey("bot", object)
 LOGO = Path(__file__).parent / "web" / "favicon.svg"
@@ -36,10 +38,10 @@ def public_items(bot) -> list[dict]:
     for i in bot.features.load():
         if i.get("status") not in dict(GROUPS) or i.get("public") is False:
             continue
-        item = {"id": i["id"], "summary": i["summary"], "status": i["status"],
-                "asks": len(i.get("requests") or []), "created": i.get("created"), "updated": i.get("updated")}
+        item = {"id": i["id"], "summary": scrub(i["summary"], i), "status": i["status"],
+                "asks": ask_count(i), "created": i.get("created"), "updated": i.get("updated")}
         if details:
-            item["details"] = i.get("details") or ""
+            item["details"] = scrub(i.get("details") or "", i)
         out.append(item)
     out.sort(key=lambda x: (-x["asks"], -(x["updated"] or 0)))
     return out
