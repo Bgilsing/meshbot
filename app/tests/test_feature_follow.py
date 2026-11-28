@@ -150,14 +150,27 @@ def test_tool_refuses_when_notifications_off(tmp_path, monkeypatch):
         asyncio.run(bot.follow_feature({"name": "@Alice", "dm": True, "_sender": "Alice"}, {"id": 1, "follow": True}))
 
 
-def test_log_feature_offers_follow(tmp_path, monkeypatch):
+def test_submitter_follows_automatically(tmp_path, monkeypatch):
     bot = setup(tmp_path, monkeypatch)
+    bot.mesh = ContactMesh({"Alice": "aa" * 32})
     ch = {**bot.cfg.channel_by_name("#testbot"), "_sender": "Alice", "_asked": "tides?"}
-    text, _ = asyncio.run(bot.log_feature(ch, {"summary": "Tide tables", "details": "x"}))
-    assert "they can say 'follow #1'" in text
+    text, meta = asyncio.run(bot.log_feature(ch, {"summary": "Tide tables", "details": "x"}))
+    assert meta["following"] and "'unfollow #1'" in text
+    assert bot.features.load()[0]["followers"][0] == {**bot.features.load()[0]["followers"][0],
+                                                      "name": "Alice", "key": "aa" * 32}
+    # someone else asking for the same thing adds an ask, not a follower
+    asyncio.run(bot.log_feature({**ch, "_sender": "Bob"}, {"summary": "Tide tables", "details": ""}))
+    assert [f["name"] for f in bot.features.load()[0]["followers"]] == ["Alice"]
+    # a DM submitter uses the DM key; an unknown channel submitter still follows (key looked up at send time)
+    bot.dm_keys["@Carl"] = "cc1234"
+    dm = {**bot.cfg.dm_profile("Carl"), "_sender": "Carl", "_asked": "x"}
+    asyncio.run(bot.log_feature(dm, {"summary": "Lightning alerts", "details": "x"}))
+    asyncio.run(bot.log_feature({**ch, "_sender": "Dave"}, {"summary": "APRS map", "details": "x"}))
+    fol = {i["summary"]: i["followers"][0] for i in bot.features.load()}
+    assert fol["Lightning alerts"]["key"] == "cc1234" and fol["APRS map"] == {**fol["APRS map"], "name": "Dave", "key": ""}
     bot.cfg.set_values({"features.notify_followers": False})
-    text, _ = asyncio.run(bot.log_feature(ch, {"summary": "Lightning alerts", "details": "x"}))
-    assert "follow #" not in text
+    text, meta = asyncio.run(bot.log_feature(ch, {"summary": "Satellite passes", "details": "x"}))
+    assert not meta["following"] and "unfollow" not in text
 
 
 def test_status_patch_dms_each_follower(tmp_path, monkeypatch):

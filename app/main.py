@@ -398,9 +398,30 @@ class Bot:
         url = self.feature_url(it["id"])
         if url:
             text += f" They can follow it online at {url} - include this link in your reply."
-        if self.cfg.value("features.notify_followers"):
-            text += f" Offer to DM them status updates: they can say 'follow #{it['id']}'."
-        return text, {"id": it["id"], "new": new, "url": url}
+        followed = new and await self.auto_follow(ch, it["id"])
+        if followed:
+            text += (f" They'll get a DM when its status changes (they can say 'unfollow #{it['id']}' to stop); "
+                     "tell them so.")
+        return text, {"id": it["id"], "new": new, "url": url, "following": followed}
+
+    async def auto_follow(self, ch: dict, fid: int) -> bool:
+        """Whoever submits a request follows it. The DM key is stored when known; otherwise it's looked up from
+        the contacts when a status DM goes out."""
+        name = str(ch.get("_sender") or "").strip()
+        if not name or not self.cfg.value("features.notify_followers"):
+            return False
+        key = self.dm_keys.get(ch["name"]) if ch.get("dm") else None
+        if not key:
+            try:
+                key = await self.mesh.contact_key(name)
+            except Exception as e:
+                log.debug("contact lookup for %s failed: %s", name, e)
+        try:
+            self.features.follow(fid, name, key or "")
+        except (KeyError, ValueError):
+            return False
+        log.info("feature request #%d: submitter %s follows", fid, name)
+        return True
 
     async def note_feature(self, ch: dict, args: dict) -> tuple[str, dict]:
         """The add_feature_note model tool: more detail on a logged request. A dry run in the Playground/replay."""

@@ -131,8 +131,8 @@ def tool_rules(channel: dict, max_calls: int) -> str:
                    "describes only the feature, never who asked, their name or callsign, or which channel.")
     if "follow_feature" in names:
         out.append("- When someone asks to follow, watch, get updates on, or unfollow a feature request, call "
-                   "follow_feature with its number (follow=false to stop). After logging a request with "
-                   "request_feature, offer the asker DM updates once (\"say 'follow #N'\"); don't repeat the offer.")
+                   "follow_feature with its number (follow=false to stop). Whoever submits a request already follows "
+                   "it; others can say 'follow #N'.")
     if "send_advert" in names:
         out.append("- send_advert broadcasts your advert so nodes can add you as a contact and send you direct "
                    "messages. Call it only when someone asks you to advert / advertise / announce yourself, then "
