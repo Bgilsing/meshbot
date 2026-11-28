@@ -17,6 +17,7 @@ from .config import atomic_write
 
 STATUSES = ("new", "approved", "submitted", "declined", "done")
 OPEN = ("new", "approved")
+CLOSED = ("declined", "done")  # nothing left to follow
 _STOP = set("a an and the to for of on in at by with from or be is are it its this that me my i you your can "
             "could would should please bot meshbot add support feature able let allow show get".split())
 
@@ -111,13 +112,49 @@ class FeatureList:
             it = next((i for i in items if i["id"] == fid), None)
             if not it:
                 raise KeyError("no such feature request")
-            if it.get("status") in ("declined", "done"):
+            if it.get("status") in CLOSED:
                 raise ValueError("that request is closed")
             it.setdefault("requests", []).append({"time": now, "sender": sender, "channel": channel, "text": text,
                                                   "note": True})
             it["details"] = ((it.get("details") or "") + "\n" + text).strip()[:4000]
             it["updated"] = now
             self._save(items)
+            return it
+
+    def follow(self, fid: int, name: str, key: str) -> dict:
+        """Add someone who wants a DM when this request's status changes (one entry per name; a repeat updates
+        the key). KeyError for an unknown id, ValueError for a closed (declined/done) request."""
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("a follower needs a name")
+        with self._lock:
+            items = self.load()
+            it = next((i for i in items if i["id"] == fid), None)
+            if not it:
+                raise KeyError("no such feature request")
+            if it.get("status") in CLOSED:
+                raise ValueError(f"#{fid} is already {it['status']}")
+            fols = it.setdefault("followers", [])
+            f = next((f for f in fols if str(f.get("name", "")).lower() == name.lower()), None)
+            if f:
+                f["key"] = key or f.get("key", "")
+            else:
+                fols.append({"name": name, "key": key or "", "since": time.time()})
+            self._save(items)
+            return it
+
+    def unfollow(self, fid: int, name: str) -> dict:
+        """Stop someone's status DMs. Not following is fine: the item comes back unchanged."""
+        with self._lock:
+            items = self.load()
+            it = next((i for i in items if i["id"] == fid), None)
+            if not it:
+                raise KeyError("no such feature request")
+            fols = it.get("followers") or []
+            keep = [f for f in fols if str(f.get("name", "")).lower() != (name or "").strip().lower()]
+            if len(keep) != len(fols):
+                it["followers"] = keep
+                self._save(items)
             return it
 
     def open_count(self) -> int:

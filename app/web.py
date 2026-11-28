@@ -428,8 +428,14 @@ async def features(request):
 @routes.patch("/api/features/{fid}")
 async def feature_update(request):
     body = await request.json()
+    bot = request.app[BOT]
     try:
-        return J(request.app[BOT].features.update(int(request.match_info["fid"]), body))
+        fid = int(request.match_info["fid"])
+        old = next((i.get("status") for i in bot.features.load() if i["id"] == fid), None)
+        item = bot.features.update(fid, body)
+        if old is not None and item.get("status") != old:
+            bot.feature_status_changed(item, old)  # DMs followers in the background
+        return J(item)
     except KeyError as e:
         return J({"error": str(e)}, 404)
     except ValueError as e:

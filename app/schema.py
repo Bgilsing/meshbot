@@ -207,6 +207,9 @@ SECTIONS = [
           "Off = the public page shows only titles, status and ask counts. The model writes the details from "
           "what people said, so check them before turning this on. Who asked, where, and your notes are never "
           "shown."),
+        F("notify_followers", "bool", "DM followers on status change", True,
+          "People can say 'follow #N' to get a direct message when you change that request's status. DMs only go "
+          "out while Direct messages are live; otherwise they're logged."),
     ]},
     {"id": "home_assistant", "title": "Home Assistant (LiteLLM MCP)", "prefix": "home_assistant", "fields": [
         F("mcp_server", "str", "MCP server name", "",

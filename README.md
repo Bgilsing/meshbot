@@ -167,6 +167,11 @@ CLI replay: `docker compose exec meshbot python -m app.replay --last 20 --change
 - **Sharing the link:** set Settings > Feature requests > "Public page URL" to the page's public address. When the
   bot logs a request it includes a link straight to it (`<url>/#f12`, highlighted on the page), and it shares the
   list's link when someone asks what's been requested or planned. Blank = never mentioned.
+- **Status updates by DM:** people can say "follow #12" to get a direct message when you change that request's
+  status (e.g. to Planned or Done), and "unfollow #12" to stop. The bot can only DM someone it has as a contact, so
+  they need to DM it or send an advert first. The DMs go out only while Direct messages are in live mode; otherwise
+  they're just logged. The Features tab shows how many people follow each request; followers are never shown on the
+  public page. Turn it off with Settings > Feature requests > "DM followers on status change".
 
 ### User profiles
 - People can ask the bot by DM to remember their location (a city, "City, ST" or ZIP code), preferred units
