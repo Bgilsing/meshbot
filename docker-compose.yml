@@ -16,6 +16,8 @@ services:
       TZ: ${TZ:-UTC}
       WEB_BIND: ${WEB_BIND:-127.0.0.1}   # set to this host's LAN IP to reach the UI from other machines
       WEB_PORT: ${WEB_PORT:-8093}
+      PUBLIC_PORT: ${PUBLIC_PORT:-}       # set (e.g. 8094) to serve the read-only public feature list
+      PUBLIC_BIND: ${PUBLIC_BIND:-}       # defaults to WEB_BIND
     volumes:
       - ./conf:/srv/conf        # config.yaml + prompts/ (created on first start), editable from the web UI
       - ./data:/srv/data        # history.db, decisions.jsonl, secrets.json (API keys, channel keys)

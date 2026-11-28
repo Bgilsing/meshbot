@@ -366,7 +366,10 @@ class Bot:
         if not summary:
             raise T.ToolError("summary is required")
         if ch.get("_dry_run"):
-            return f"Would log feature request: {summary} (playground: not saved)", {"dry_run": True}
+            url = self.feature_url()
+            return (f"Would log feature request: {summary} (playground: not saved)."
+                    + (f" They can follow it online at {url} - include this link in your reply." if url else "")), \
+                {"dry_run": True, "url": url}
         try:
             it, new = self.features.add(summary, str(args.get("details") or ""), str(ch.get("_sender") or ""),
                                         str(ch.get("name") or ""), str(ch.get("_asked") or ""))
@@ -374,9 +377,19 @@ class Bot:
             raise T.ToolError(str(e))
         n = len(it["requests"])
         log.info("feature request #%d %s: %s", it["id"], "logged" if new else f"+1 ({n} asks)", it["summary"])
-        return (f"Logged as feature request #{it['id']} for the developer to review." if new else
-                f"Already on the list as #{it['id']} ({it['summary']}); added this ask ({n} so far)."), \
-            {"id": it["id"], "new": new}
+        text = (f"Logged as feature request #{it['id']} for the developer to review." if new else
+                f"Already on the list as #{it['id']} ({it['summary']}); added this ask ({n} so far).")
+        url = self.feature_url(it["id"])
+        if url:
+            text += f" They can follow it online at {url} - include this link in your reply."
+        return text, {"id": it["id"], "new": new, "url": url}
+
+    def feature_url(self, fid: int | None = None) -> str:
+        """The public feature list (Settings > Feature requests > Public page URL), optionally at one request."""
+        base = str(self.cfg.value("features.public_url") or "").strip().rstrip("/")
+        if not base:
+            return ""
+        return f"{base}/#f{fid}" if fid else base + "/"
 
     async def request_advert(self, ch: dict) -> tuple[str, dict]:
         """The send_advert model tool: rate-limited, and a dry run outside live mode."""
@@ -489,9 +502,11 @@ class Bot:
             await asyncio.sleep(86400)
 
     async def run(self) -> None:
+        from .public import start_public
         from .web import start_web
         log.info("meshbot starting as '%s'", self.cfg.bot_name)
         await start_web(self)
+        await start_public(self)
         await asyncio.gather(self.mesh.run(), self.heartbeat(), self.prune(), self.advert_loop())
 
 

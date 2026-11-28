@@ -117,6 +117,11 @@ def tool_rules(channel: dict, max_calls: int) -> str:
                    "plausibly be built, call request_feature once with a short summary and details, then tell "
                    "them you've logged it for the developer to review. Don't promise it will be built. Don't log "
                    "things you can already do.")
+        url = channel.get("_features_url")
+        if url:
+            out.append(f"- The public feature request list is at {url.rstrip('/')}/ . When you log a request, "
+                       "include the link the tool gives you. Share the list's link whenever someone asks about "
+                       "feature requests or what's planned.")
     if "send_advert" in names:
         out.append("- send_advert broadcasts your advert so nodes can add you as a contact and send you direct "
                    "messages. Call it only when someone asks you to advert / advertise / announce yourself, then "
@@ -319,7 +324,8 @@ class Brain:
 
     def build_prompts(self, system_prompt: str, channel: dict, msgs: list[Msg]) -> tuple[str, str]:
         bot = self.cfg.bot_name
-        channel = {**channel, "weather_location": self.cfg.value("tools.weather_location")}
+        channel = {**channel, "weather_location": self.cfg.value("tools.weather_location"),
+                   "_features_url": str(self.cfg.value("features.public_url") or "").strip()}
         system = (system_prompt.replace("{bot_name}", bot) + "\n\n"
                   + runtime_rules(bot, channel, max_searches=int(self.cfg.value("tools.max_searches"))))
         if channel.get("dm"):

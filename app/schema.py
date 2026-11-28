@@ -189,6 +189,18 @@ SECTIONS = [
         F("issue_url", "str", "New issue URL", "https://github.com/Bgilsing/meshbot/issues/new",
           "Where \"Submit\" on the Features tab opens a pre-filled issue. It carries only the request, never "
           "who asked or where."),
+        F("public_url", "str", "Public page URL", "",
+          "Where people can see the feature list online (your reverse proxy's address for PUBLIC_PORT, e.g. "
+          "https://bot.example.net). The bot shares it when it logs a request or when someone asks for the "
+          "list. Blank = never mentioned."),
+        F("public_title", "str", "Public page title", "",
+          "Title of the public feature list (served on PUBLIC_PORT, see README). Blank = '<bot name> feature "
+          "requests'."),
+        F("public_intro", "str", "Public page intro", "", "One line under the title. Blank = a default."),
+        F("public_details", "bool", "Show details publicly", False,
+          "Off = the public page shows only titles, status and ask counts. The model writes the details from "
+          "what people said, so check them before turning this on. Who asked, where, and your notes are never "
+          "shown."),
     ]},
     {"id": "home_assistant", "title": "Home Assistant (LiteLLM MCP)", "prefix": "home_assistant", "fields": [
         F("mcp_server", "str", "MCP server name", "",

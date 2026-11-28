@@ -92,3 +92,65 @@ def test_evaluate_passes_the_asker_to_tools(tmp_path, monkeypatch):
         await asyncio.sleep(0.3)
     asyncio.run(go())
     assert seen["_sender"] and seen["_asked"] == "can you show tides?"
+
+
+def test_public_page_shows_no_private_data(tmp_path, monkeypatch):
+    from aiohttp.test_utils import TestClient, TestServer
+    from app.public import make_public_app
+    from .test_web import setup
+    bot = setup(tmp_path, monkeypatch)
+    fl = bot.features
+    fl.add("Tide tables", "Alice asked for tides at the pier", "Alice", "Family-private", "tides at the pier?")
+    fl.add("Lightning alerts", "strikes near a node", "Bob", "#bot", "lightning?")
+    fl.add("Spam idea", "", "Eve", "#bot", "junk")
+    fl.add("Hidden one", "", "Eve", "#bot", "x")
+    fl.add("<script>alert(1)</script> map", "", "Eve", "#bot", "x")
+    fl.update(1, {"status": "approved", "notes": "secret admin note"})
+    fl.update(3, {"status": "declined"})
+    fl.update(4, {"public": False})
+
+    async def go():
+        async with TestClient(TestServer(make_public_app(bot))) as c:
+            r = await c.get("/")
+            page = await r.text()
+            assert r.status == 200 and "Content-Security-Policy" in r.headers
+            assert "Tide tables" in page and "Lightning alerts" in page and "Planned" in page
+            for leak in ("Alice", "Bob", "Eve", "Family", "pier", "secret admin note", "Spam idea", "Hidden one",
+                         "<script>"):
+                assert leak not in page, leak
+            assert "&lt;script&gt;" in page
+            js = await (await c.get("/features.json")).json()
+            assert {f["summary"] for f in js["features"]} == {"Tide tables", "Lightning alerts",
+                                                              "<script>alert(1)</script> map"}
+            assert all(set(f) == {"id", "summary", "status", "asks", "created", "updated"} for f in js["features"])
+            assert (await c.get("/favicon.svg")).status == 200
+            for path in ("/api/features", "/api/status", "/api/settings", "/static/app.js"):
+                assert (await c.get(path)).status == 404
+            assert (await c.post("/", data="x")).status == 405
+
+            # details only when the admin turns them on, still without names or notes
+            bot.cfg.set_values({"features.public_details": True})
+            js = await (await c.get("/features.json")).json()
+            tide = next(f for f in js["features"] if f["id"] == 1)
+            assert tide["details"].startswith("Alice asked")  # the admin's call, hence off by default
+            assert "secret admin note" not in await (await c.get("/")).text()
+    asyncio.run(go())
+
+
+def test_public_url_shared_when_logging(tmp_path, monkeypatch):
+    async def fn(c, bot):
+        ch = {**bot.cfg.channel_by_name("#testbot"), "_sender": "Alice", "_asked": "tides?"}
+        text, meta = await bot.log_feature(ch, {"summary": "Tide tables", "details": "x"})
+        assert "http" not in text and meta["url"] == ""  # no URL set: never mentioned
+        bot.cfg.set_values({"features.public_url": "https://bot.example.net/"})
+        text, meta = await bot.log_feature(ch, {"summary": "Lightning alerts", "details": "x"})
+        assert meta["url"] == "https://bot.example.net/#f2" and "https://bot.example.net/#f2" in text
+        text, _ = await bot.log_feature(ch, {"summary": "Tide tables", "details": ""})  # an existing one
+        assert "https://bot.example.net/#f1" in text
+    with_client(tmp_path, monkeypatch, fn)
+
+
+def test_rule_mentions_public_url():
+    ch = {"feature_requests": True}
+    assert "example" not in tool_rules(ch, 3)
+    assert "https://bot.example.net/" in tool_rules({**ch, "_features_url": "https://bot.example.net"}, 3)

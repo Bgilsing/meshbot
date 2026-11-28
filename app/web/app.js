@@ -293,7 +293,8 @@ TABS.features = async main => {
     status.value = it.status;
     const summary = h("input", { value: it.summary });
     const details = h("textarea", { style: "min-height:90px" }); details.value = it.details || "";
-    const notes = h("textarea", { style: "min-height:50px", placeholder: "Your notes (included in the issue)" }); notes.value = it.notes || "";
+    const notes = h("textarea", { style: "min-height:50px", placeholder: "Your notes (included in the issue, never public)" }); notes.value = it.notes || "";
+    const pub = h("input", { type: "checkbox", checked: it.public !== false, onchange: () => save(it, { public: pub.checked }, pub.checked ? "Shown publicly" : "Hidden from the public page") });
     const asks = (it.requests || []).slice().reverse();
     return h("div", { class: "card" },
       h("h2", {}, h("span", {}, `#${it.id} ${it.summary}`),
@@ -302,7 +303,8 @@ TABS.features = async main => {
       h("details", {}, h("summary", {}, "Who asked"),
         ...asks.map(r => h("div", { class: "small" }, h("b", {}, r.sender || "?"), ` in ${r.channel || "?"} · ${fmtDT(r.time)}: `, h("span", { class: "muted" }, r.text || "")))),
       h("div", { class: "grid2", style: "margin-top:8px" },
-        h("label", {}, "Title"), summary, h("label", {}, "Details"), details, h("label", {}, "Notes"), notes, h("label", {}, "Status"), status),
+        h("label", {}, "Title"), summary, h("label", {}, "Details"), details, h("label", {}, "Notes"), notes, h("label", {}, "Status"), status,
+        h("label", {}, "Public"), h("label", { class: "row" }, pub, h("span", { class: "muted small" }, it.status === "declined" ? "Declined requests are never public." : "Show on the public feature list"))),
       h("div", { class: "row end", style: "margin-top:8px" },
         h("button", { onclick: async () => { if (confirm(`Delete #${it.id}?`)) { await api("DELETE", `/api/features/${it.id}`); toast("Deleted"); showTab("features"); } } }, "Delete"),
         h("button", { onclick: () => save(it, { summary: summary.value, details: details.value, notes: notes.value }, "Saved") }, "Save"),
@@ -316,7 +318,7 @@ TABS.features = async main => {
   };
   main.append(h("div", { class: "card" },
     h("h2", {}, h("span", {}, "Feature requests"), h("span", { class: "row" }, filter)),
-    h("div", { class: "muted small" }, "Things people asked the bot for that it couldn't do but that could be built. The bot logs them (switch per channel: \"Log feature requests\"); repeat asks add to the same entry. Review, edit, then \"Submit as issue\" opens a pre-filled GitHub issue with no names or channels in it.")),
+    h("div", { class: "muted small" }, "Things people asked the bot for that it couldn't do but that could be built. The bot logs them (switch per channel: \"Log feature requests\"); repeat asks add to the same entry. Review, edit, then \"Submit as issue\" opens a pre-filled GitHub issue with no names or channels in it. If PUBLIC_PORT is set, a read-only public page lists the titles, status and ask counts (never who asked, where or your notes); declined and un-ticked ones are left out.")),
     ...(shown.length ? shown.map(cardFor) : [h("div", { class: "card muted" }, "Nothing here yet.")]));
   state.status = await api("GET", "/api/status"); updateHeader(state.status);
 };

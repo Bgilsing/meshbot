@@ -152,6 +152,16 @@ CLI replay: `docker compose exec meshbot python -m app.replay --last 20 --change
   pre-filled GitHub issue (Settings > Feature requests > New issue URL) and marks it submitted. The issue carries
   only the title, details, your notes and how many times it was asked, never who asked, where, or their words.
 - Stored in `data/features.json`. The Playground never saves one.
+- **Public page (optional):** set `PUBLIC_PORT` in `.env` (e.g. `8094`) and the bot also serves a read-only list
+  at `http://<PUBLIC_BIND or WEB_BIND>:<PUBLIC_PORT>/` (and `/features.json`), with no login, for a reverse proxy
+  to publish. It is a separate server with only those paths, so the admin UI is never reachable through it. It
+  shows titles, status (Planned, Submitted, Under review, Done) and ask counts. It never shows who asked, where,
+  their words or your notes. Declined requests and ones you untick "Public" on are left out. Details stay hidden
+  unless you turn on Settings > Feature requests > "Show details publicly"; the model writes them from what people
+  said, so check them first.
+- **Sharing the link:** set Settings > Feature requests > "Public page URL" to the page's public address. When the
+  bot logs a request it includes a link straight to it (`<url>/#f12`, highlighted on the page), and it shares the
+  list's link when someone asks what's been requested or planned. Blank = never mentioned.
 
 ### Failover
 Blank model fields use Settings > Model, and `none` turns a channel's fallback off. The primary gets

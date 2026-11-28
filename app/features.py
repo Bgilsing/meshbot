@@ -82,6 +82,8 @@ class FeatureList:
             for k in ("summary", "details", "notes"):
                 if k in changes:
                     it[k] = str(changes[k] or "")[:4000]
+            if "public" in changes:
+                it["public"] = bool(changes["public"])
             if "status" in changes:
                 if changes["status"] not in STATUSES:
                     raise ValueError(f"status must be one of {', '.join(STATUSES)}")
