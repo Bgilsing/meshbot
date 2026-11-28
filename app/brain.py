@@ -141,6 +141,9 @@ def tool_rules(channel: dict, max_calls: int) -> str:
         out.append("- When someone asks you to remember, update, show or forget their location, units or info about "
                    "themselves, call my_profile (a ZIP code is a valid location). Saving and showing work only in "
                    "direct messages; on a channel, tell them to DM you.")
+    elif channel.get("_dm_profiles") and not channel.get("dm"):
+        out.append("- People can have you remember their location, units and a line about themselves by direct "
+                   "message (a ZIP code works). If someone here asks to save, see or clear that, tell them to DM you.")
     if ha:
         control = channel.get("home_assistant") == "control"
         if control:
@@ -359,7 +362,8 @@ class Brain:
     def build_prompts(self, system_prompt: str, channel: dict, msgs: list[Msg]) -> tuple[str, str]:
         bot = self.cfg.bot_name
         channel = {**channel, "weather_location": self.cfg.value("tools.weather_location"),
-                   "_features_url": str(self.cfg.value("features.public_url") or "").strip()}
+                   "_features_url": str(self.cfg.value("features.public_url") or "").strip(),
+                   "_dm_profiles": bool(self.cfg.value("direct.profiles"))}
         prof = profile_of(channel)
         if prof.get("location"):
             channel["weather_location"] = prof["location"]

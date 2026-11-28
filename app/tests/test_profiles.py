@@ -189,3 +189,10 @@ def test_web_list_delete_and_auth(tmp_path, monkeypatch):
         assert (await c.delete("/api/profiles/Alice%20Smith", headers=auth())).status == 404
         assert await (await c.get("/api/profiles", headers=auth())).json() == []
     with_client(tmp_path, monkeypatch, fn)
+
+
+def test_channel_without_profiles_points_to_dm():
+    from app.brain import tool_rules
+    ch = {"name": "#bot", "profiles": False, "weather": True}
+    assert "tell them to DM you" in tool_rules({**ch, "_dm_profiles": True}, 3)
+    assert "remember their location" not in tool_rules(ch, 3)
