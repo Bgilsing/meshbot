@@ -15,6 +15,7 @@ from .brain import Brain, Decision
 from .compress import blen, clean, fit, paginate, part_budget
 from . import tools as T
 from .config import DATA, Config, atomic_write, bootstrap, is_dm, load_prompt
+from .features import FeatureList
 from .history import History, Msg
 from .mesh import Incoming, Mesh
 from .meshdata import MeshTools
@@ -76,6 +77,8 @@ class Bot:
         self.pages: dict[str, dict] = {}                   # name -> {"pages", "next", "ts"} of a long answer
         self.state = self._load_state()
         self.brain.advert_hook = self.request_advert
+        self.features = FeatureList(DATA / "features.json")
+        self.brain.feature_hook = self.log_feature
 
     # ---------- small persistent state ----------
     def _load_state(self) -> dict:
@@ -147,7 +150,8 @@ class Bot:
             if not msgs or msgs[-1].own or self.cfg.ignored(msgs[-1].sender):
                 return
             trigger = msgs[-1]
-            d = await self.brain.decide(load_prompt(name, self.cfg.prompts_dir), ch, msgs)
+            d = await self.brain.decide(load_prompt(name, self.cfg.prompts_dir),
+                                        {**ch, "_sender": trigger.sender, "_asked": trigger.text}, msgs)
             self._track_llm(d)
             rec = {"time": datetime.now().astimezone().isoformat(timespec="seconds"), "channel": name,
                    "mode": ch.get("mode"), "eagerness": ch.get("eagerness"),
@@ -356,6 +360,24 @@ class Bot:
         log.info("advert sent (%s, %s)", "flood" if flood else "zero-hop", source)
         return {"sent": True, "flood": flood, "source": source}
 
+    async def log_feature(self, ch: dict, args: dict) -> tuple[str, dict]:
+        """The request_feature model tool. A dry run in the Playground/replay."""
+        summary = str(args.get("summary") or "").strip()
+        if not summary:
+            raise T.ToolError("summary is required")
+        if ch.get("_dry_run"):
+            return f"Would log feature request: {summary} (playground: not saved)", {"dry_run": True}
+        try:
+            it, new = self.features.add(summary, str(args.get("details") or ""), str(ch.get("_sender") or ""),
+                                        str(ch.get("name") or ""), str(ch.get("_asked") or ""))
+        except ValueError as e:
+            raise T.ToolError(str(e))
+        n = len(it["requests"])
+        log.info("feature request #%d %s: %s", it["id"], "logged" if new else f"+1 ({n} asks)", it["summary"])
+        return (f"Logged as feature request #{it['id']} for the developer to review." if new else
+                f"Already on the list as #{it['id']} ({it['summary']}); added this ask ({n} so far)."), \
+            {"id": it["id"], "new": new}
+
     async def request_advert(self, ch: dict) -> tuple[str, dict]:
         """The send_advert model tool: rate-limited, and a dry run outside live mode."""
         last, _ = self.last_advert()
@@ -445,6 +467,7 @@ class Bot:
                        "flood": bool(self.cfg.value("advert.flood")),
                        "recent": [{"ts": a[0], "source": a[1], "flood": a[2], "error": a[3]}
                                   for a in list(self.adverts)[-5:]]},
+            "features": {"new": self.features.open_count()},
             "last_24h": self.history.counts(now - 86400),
         }
 

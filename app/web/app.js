@@ -272,7 +272,54 @@ function updateHeader(s) {
   $("#hdr-name").textContent = s.bot_name;
   $("#hdr-dot").className = "dot " + (s.companion.connected ? (s.enabled ? "ok" : "warn") : "bad");
   $("#hdr-sub").textContent = s.companion.connected ? (s.enabled ? "" : "transmit off") : "companion disconnected";
+  const fc = $("#feat-count"), n = s.features?.new || 0;
+  if (fc) { fc.textContent = n; fc.classList.toggle("hidden", !n); }
 }
+
+// ----- Features -----
+const FEATURE_STATUSES = ["new", "approved", "submitted", "declined", "done"];
+TABS.features = async main => {
+  const items = await api("GET", "/api/features");
+  const show = state.featFilter || "open";
+  const filter = h("select", { onchange: () => { state.featFilter = filter.value; showTab("features"); } },
+    h("option", { value: "open" }, "Open (new + approved)"), h("option", { value: "all" }, "All"),
+    ...FEATURE_STATUSES.map(s => h("option", { value: s }, s)));
+  filter.value = show;
+  const shown = items.filter(i => show === "all" || (show === "open" ? ["new", "approved"].includes(i.status) : i.status === show));
+  const save = async (it, changes, msg) => { await api("PATCH", `/api/features/${it.id}`, changes); if (msg) toast(msg); showTab("features"); };
+  const cardFor = it => {
+    const status = h("select", { onchange: () => save(it, { status: status.value }, "Status saved") },
+      ...FEATURE_STATUSES.map(s => h("option", { value: s }, s)));
+    status.value = it.status;
+    const summary = h("input", { value: it.summary });
+    const details = h("textarea", { style: "min-height:90px" }); details.value = it.details || "";
+    const notes = h("textarea", { style: "min-height:50px", placeholder: "Your notes (included in the issue)" }); notes.value = it.notes || "";
+    const asks = (it.requests || []).slice().reverse();
+    return h("div", { class: "card" },
+      h("h2", {}, h("span", {}, `#${it.id} ${it.summary}`),
+        h("span", { class: "row" }, h("span", { class: "badge " + (it.status === "new" ? "shadow" : it.status === "done" ? "sent" : "silent") }, it.status),
+          h("span", { class: "muted small" }, `${asks.length} ask${asks.length === 1 ? "" : "s"} · ${ago(it.updated)}`))),
+      h("details", {}, h("summary", {}, "Who asked"),
+        ...asks.map(r => h("div", { class: "small" }, h("b", {}, r.sender || "?"), ` in ${r.channel || "?"} · ${fmtDT(r.time)}: `, h("span", { class: "muted" }, r.text || "")))),
+      h("div", { class: "grid2", style: "margin-top:8px" },
+        h("label", {}, "Title"), summary, h("label", {}, "Details"), details, h("label", {}, "Notes"), notes, h("label", {}, "Status"), status),
+      h("div", { class: "row end", style: "margin-top:8px" },
+        h("button", { onclick: async () => { if (confirm(`Delete #${it.id}?`)) { await api("DELETE", `/api/features/${it.id}`); toast("Deleted"); showTab("features"); } } }, "Delete"),
+        h("button", { onclick: () => save(it, { summary: summary.value, details: details.value, notes: notes.value }, "Saved") }, "Save"),
+        it.issue_url ? h("button", { class: "primary", title: "Opens a pre-filled GitHub issue (title, details and notes only, never who asked)",
+          onclick: async () => {
+            await api("PATCH", `/api/features/${it.id}`, { summary: summary.value, details: details.value, notes: notes.value });
+            const fresh = (await api("GET", "/api/features")).find(x => x.id === it.id);
+            window.open(fresh.issue_url, "_blank", "noopener");
+            await save(it, { status: "submitted" }, "Marked submitted");
+          } }, "Submit as issue") : ""));
+  };
+  main.append(h("div", { class: "card" },
+    h("h2", {}, h("span", {}, "Feature requests"), h("span", { class: "row" }, filter)),
+    h("div", { class: "muted small" }, "Things people asked the bot for that it couldn't do but that could be built. The bot logs them (switch per channel: \"Log feature requests\"); repeat asks add to the same entry. Review, edit, then \"Submit as issue\" opens a pre-filled GitHub issue with no names or channels in it.")),
+    ...(shown.length ? shown.map(cardFor) : [h("div", { class: "card muted" }, "Nothing here yet.")]));
+  state.status = await api("GET", "/api/status"); updateHeader(state.status);
+};
 
 // ----- Live -----
 TABS.live = async main => {

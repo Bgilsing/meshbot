@@ -20,6 +20,7 @@ from aiohttp import web
 
 from . import schema
 from .config import DATA, atomic_write, prompt_slug
+from .features import issue_url
 
 log = logging.getLogger("meshbot.web")
 
@@ -414,6 +415,34 @@ async def models(request):
 async def advert(request):
     """Dashboard button: send an advert now (admin action, ignores the request rate limit)."""
     return J(await request.app[BOT].advertise("dashboard"))
+
+
+@routes.get("/api/features")
+async def features(request):
+    bot = request.app[BOT]
+    base = str(bot.cfg.value("features.issue_url") or "")
+    items = sorted(bot.features.load(), key=lambda i: (i.get("status") not in ("new", "approved"), -i["updated"]))
+    return J([{**i, "issue_url": issue_url(base, i) if base else ""} for i in items])
+
+
+@routes.patch("/api/features/{fid}")
+async def feature_update(request):
+    body = await request.json()
+    try:
+        return J(request.app[BOT].features.update(int(request.match_info["fid"]), body))
+    except KeyError as e:
+        return J({"error": str(e)}, 404)
+    except ValueError as e:
+        return J({"error": str(e)}, 400)
+
+
+@routes.delete("/api/features/{fid}")
+async def feature_delete(request):
+    try:
+        request.app[BOT].features.delete(int(request.match_info["fid"]))
+    except KeyError as e:
+        return J({"error": str(e)}, 404)
+    return J({"ok": True})
 
 
 @routes.post("/api/rename_companion")

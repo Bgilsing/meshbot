@@ -22,6 +22,8 @@ LoRa radio <-> openHop repeater --(companion protocol, TCP 127.0.0.1:5070)--> me
 - **Hashtag and private channels**, with join QR codes (`meshcore://channel/add`) for the MeshCore app.
 - **Direct messages:** people can DM the bot. Every DM gets an answer, each sender has their own thread, and DMs
   have their own settings (mode, models, tools, caps).
+- **Feature requests:** when people ask for something the bot can't do yet, it logs it for you to review and
+  submit as a GitHub issue.
 - **Adverts** every 48 h (configurable), from a Dashboard button, or when a mesh user asks for one, so nodes can
   find the bot and DM it.
 - **Model failover.** Each channel has a primary model (e.g. a fast cloud model) and a fallback (e.g. a local
@@ -90,6 +92,7 @@ the companion on its own.
   keys set from the UI.
 - `data/history.db`: messages and decisions. `data/decisions.jsonl` is a copy of the decisions for `jq`.
 - `data/state.json`: when the last advert went out.
+- `data/features.json`: feature requests logged by the bot.
 - `.env`: host settings, plus optional `LITELLM_API_KEY`, `OPENHOP_API_KEY`, `WEB_PASSWORD` and `secret_env`
   values. Anything set in the UI wins.
 - `app/schema.py`: every setting, declared once. The UI forms and validation are generated from it, so adding a
@@ -137,6 +140,18 @@ CLI replay: `docker compose exec meshbot python -m app.replay --last 20 --change
 - **On request:** the `send_advert` tool, switched per channel and for DMs with "Advert on request". It is limited to
   one per `request_min_interval_min`, and in shadow mode or the Playground it only reports what it would do.
 - **Dashboard:** "Send advert" sends one right away and skips the request limit.
+
+### Feature requests
+- When someone asks for something the bot can't do but that could plausibly be built (a new data source, command
+  or integration), the model calls `request_feature` with a short title and details, and tells them it was logged
+  for the developer. It never promises the feature. Switched per channel and for DMs with "Log feature requests"
+  (on by default).
+- A request that matches an open one adds another ask to it instead of making a duplicate.
+- The **Features** tab lists them, with a count of new ones on the tab. You can edit the title and details, add
+  notes, set a status (new, approved, submitted, declined, done) or delete one. "Submit as issue" opens a
+  pre-filled GitHub issue (Settings > Feature requests > New issue URL) and marks it submitted. The issue carries
+  only the title, details, your notes and how many times it was asked, never who asked, where, or their words.
+- Stored in `data/features.json`. The Playground never saves one.
 
 ### Failover
 Blank model fields use Settings > Model, and `none` turns a channel's fallback off. The primary gets

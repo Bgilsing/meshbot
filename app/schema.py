@@ -68,6 +68,9 @@ CHANNEL_FIELDS = [
       "Max parts go out at once and anyone replies 'more' for the next batch. This is the most batches one "
       "answer may hold (10 x 3 parts = 30 packets); 0 = off (long answers are shortened instead). Unsent parts "
       "expire after 30 minutes.", 0, 30),
+    F("feature_requests", "bool", "Log feature requests", True,
+      "When someone asks for something the bot can't do yet but could be built, it adds it to the Features "
+      "list for you to review."),
     F("advert_requests", "bool", "Advert on request", True,
       "Let people ask the bot to send an advert (so their node learns it and can DM it). Rate-limited in "
       "Settings > Adverts. Not sent in shadow mode."),
@@ -97,6 +100,7 @@ DIRECT_FIELDS = [
     F("radio_queries", "bool", "Radio queries", False, "Needs Mesh data tools on."),
     F("more_pages", "int", "Batches for 'more'", 10, "Long lists go out Max parts at a time; 'more' sends the "
       "next batch. 0 = off.", 0, 30),
+    F("feature_requests", "bool", "Log feature requests", True, ""),
     F("advert_requests", "bool", "Advert on request", True, ""),
 ]
 
@@ -180,6 +184,11 @@ SECTIONS = [
           "On = relayed across the mesh. Off = zero-hop, only nodes that hear the repeater directly."),
         F("request_min_interval_min", "float", "Min time between requested adverts (min)", 10,
           "When someone asks for an advert over the mesh. The Dashboard button ignores this.", 1, 1440),
+    ]},
+    {"id": "features", "title": "Feature requests", "prefix": "features", "fields": [
+        F("issue_url", "str", "New issue URL", "https://github.com/Bgilsing/meshbot/issues/new",
+          "Where \"Submit\" on the Features tab opens a pre-filled issue. It carries only the request, never "
+          "who asked or where."),
     ]},
     {"id": "home_assistant", "title": "Home Assistant (LiteLLM MCP)", "prefix": "home_assistant", "fields": [
         F("mcp_server", "str", "MCP server name", "",

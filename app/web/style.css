@@ -100,3 +100,7 @@ pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
 
 .qr { background: #fff; border-radius: 8px; padding: 8px; width: max-content; margin: 8px auto; }
 .qr svg { display: block; width: 260px; height: auto; }
+.hidden { display: none; }
+.grid2 { display: grid; grid-template-columns: 90px 1fr; gap: 8px 12px; align-items: start; }
+@media (max-width: 600px) { .grid2 { grid-template-columns: 1fr; gap: 4px; } }
+#tabs .badge { margin-left: 4px; font-size: 10.5px; padding: 0 6px; }

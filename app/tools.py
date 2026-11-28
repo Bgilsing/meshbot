@@ -372,6 +372,16 @@ DEFS = {
             "required": []}},
 }
 
+DEFS["request_feature"] = {
+    "description": "Log a feature request for the bot's developer: something the user asked for that you can't do "
+                   "with your tools or knowledge, but that could plausibly be built (a new data source, command, "
+                   "integration or setting). Not for things you can already do, impossible or harmful requests.",
+    "parameters": {"type": "object", "properties": {
+        "summary": {"type": "string", "description": "Short title, e.g. 'Lightning strike alerts near a node'"},
+        "details": {"type": "string", "description": "What was asked, what it would need (data source, "
+                                                     "behaviour), and why it would help. A few sentences."}},
+        "required": ["summary", "details"]}}
+
 DEFS["send_advert"] = {
     "description": "Broadcast the bot's advert now, so nodes can add it as a contact and DM it. Only when someone "
                    "asks for an advert. Rate-limited.",
@@ -392,6 +402,8 @@ def enabled_tools(channel: dict) -> list[str]:
         names += list(MESH_TOOLS)
     if channel.get("advert_requests"):
         names.append("send_advert")
+    if channel.get("feature_requests"):
+        names.append("request_feature")
     return names
 
 
@@ -407,7 +419,8 @@ def summarize_args(name: str, args: dict) -> str:
         if args.get("live"):
             bits.append("live")
         return " ".join(bits)[:200]
-    return str(args.get("query") or args.get("url") or args.get("location") or args.get("callsign") or "")[:200]
+    return str(args.get("query") or args.get("url") or args.get("location") or args.get("callsign")
+               or args.get("summary") or "")[:200]
 
 
 def parse_args(raw) -> dict:

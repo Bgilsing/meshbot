@@ -112,6 +112,11 @@ def tool_rules(channel: dict, max_calls: int) -> str:
                    "'(N hops)' after a sender's name means N repeaters relayed their message to you; '(direct)' "
                    "means you heard them with no repeater in between. "
                    + radio)
+    if "request_feature" in names:
+        out.append("- When someone asks for something you can't do (no tool or data for it) but that could "
+                   "plausibly be built, call request_feature once with a short summary and details, then tell "
+                   "them you've logged it for the developer to review. Don't promise it will be built. Don't log "
+                   "things you can already do.")
     if "send_advert" in names:
         out.append("- send_advert broadcasts your advert so nodes can add you as a contact and send you direct "
                    "messages. Call it only when someone asks you to advert / advertise / announce yourself, then "
@@ -205,6 +210,7 @@ class Brain:
         self.health: dict[str, dict] = {}
         self.meshtools = None  # set by Bot (needs the companion connection)
         self.advert_hook = None  # set by Bot: async (channel) -> (text, meta)
+        self.feature_hook = None  # set by Bot: async (channel, args) -> (text, meta)
         self.hass = HassTools(self)
         self.callsigns = CallsignLookup(cfg, lambda: self.client)
 
@@ -379,6 +385,10 @@ class Brain:
             if self.advert_hook is None:
                 raise T.ToolError("adverts are not available")
             return await self.advert_hook(channel or {})
+        if name == "request_feature":
+            if self.feature_hook is None:
+                raise T.ToolError("feature requests are not available")
+            return await self.feature_hook(channel or {}, args)
         if name == "callsign_lookup":
             return await self.callsigns.lookup(str(args.get("callsign") or ""))
         if name in T.MESH_TOOLS:
