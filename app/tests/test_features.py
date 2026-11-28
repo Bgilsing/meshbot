@@ -132,7 +132,7 @@ def test_public_page_shows_no_private_data(tmp_path, monkeypatch):
             bot.cfg.set_values({"features.public_details": True})
             js = await (await c.get("/features.json")).json()
             tide = next(f for f in js["features"] if f["id"] == 1)
-            assert tide["details"].startswith("Alice asked")  # the admin's call, hence off by default
+            assert tide["details"] == "Asked for tides at the pier"  # the admin's call, hence off by default
             assert "secret admin note" not in await (await c.get("/")).text()
     asyncio.run(go())
 

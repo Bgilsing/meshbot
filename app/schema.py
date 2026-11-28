@@ -75,6 +75,9 @@ CHANNEL_FIELDS = [
       "Let people ask the bot to send an advert (so their node learns it and can DM it). Rate-limited in "
       "Settings > Adverts. Not sent in shadow mode."),
 ]
+CHANNEL_FIELDS.append(F("profiles", "bool", "User profiles", False,
+                        "Let senders' saved profiles personalize answers here; saving or viewing a profile is "
+                        "DM-only."))
 
 # Direct messages: one profile for every sender. Same meaning as the channel fields; blank model = Settings > Model.
 DIRECT_FIELDS = [
@@ -103,6 +106,9 @@ DIRECT_FIELDS = [
     F("feature_requests", "bool", "Log feature requests", True, ""),
     F("advert_requests", "bool", "Advert on request", True, ""),
 ]
+DIRECT_FIELDS.append(F("profiles", "bool", "User profiles", True,
+                       "People can ask the bot to remember their location, units and a line about themselves "
+                       "(\"clear my profile\" forgets it). Used to personalize answers."))
 
 SECTIONS = [
     {"id": "general", "title": "General", "prefix": "", "fields": [
@@ -201,6 +207,9 @@ SECTIONS = [
           "Off = the public page shows only titles, status and ask counts. The model writes the details from "
           "what people said, so check them before turning this on. Who asked, where, and your notes are never "
           "shown."),
+        F("notify_followers", "bool", "DM followers on status change", True,
+          "People can say 'follow #N' to get a direct message when you change that request's status. DMs only go "
+          "out while Direct messages are live; otherwise they're logged."),
     ]},
     {"id": "home_assistant", "title": "Home Assistant (LiteLLM MCP)", "prefix": "home_assistant", "fields": [
         F("mcp_server", "str", "MCP server name", "",

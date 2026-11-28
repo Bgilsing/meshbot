@@ -12,13 +12,15 @@ from datetime import datetime
 import httpx
 
 from .brain import Brain, Decision
-from .compress import blen, clean, fit, paginate, part_budget
+from .compress import blen, clean, cut_bytes, fit, paginate, part_budget
 from . import tools as T
-from .config import DATA, Config, atomic_write, bootstrap, is_dm, load_prompt
-from .features import FeatureList
+from .config import DATA, Config, atomic_write, bootstrap, dm_name, is_dm, load_prompt
+from .features import CLOSED, FeatureList, asks
 from .history import History, Msg
+from .profiles import ProfileStore, describe
 from .mesh import Incoming, Mesh
 from .meshdata import MeshTools
+from .public import GROUPS
 
 log = logging.getLogger("meshbot")
 
@@ -36,6 +38,11 @@ def more_request(text: str, bot_name: str) -> int | None:
     if not m:
         return None
     return int(m.group(1)) if m.group(1) else 0
+
+
+def status_label(status: str) -> str:
+    """A feature request status as the public page names it ("approved" -> "Planned")."""
+    return dict(GROUPS).get(status) or str(status).capitalize()
 
 
 def msg_dict(m: Msg) -> dict:
@@ -79,6 +86,11 @@ class Bot:
         self.brain.advert_hook = self.request_advert
         self.features = FeatureList(DATA / "features.json")
         self.brain.feature_hook = self.log_feature
+        self.brain.feature_note_hook = self.note_feature
+        self.profiles = ProfileStore(DATA / "profiles.json")
+        self.brain.profile_hook = self.profile_tool
+        self.brain.follow_hook = self.follow_feature
+        self.notify_tasks: set[asyncio.Task] = set()       # follower DMs in flight (kept so they aren't GC'd)
 
     # ---------- small persistent state ----------
     def _load_state(self) -> dict:
@@ -150,6 +162,7 @@ class Bot:
             if not msgs or msgs[-1].own or self.cfg.ignored(msgs[-1].sender):
                 return
             trigger = msgs[-1]
+            ch = {**ch, **self.profile_ctx(ch, trigger.sender)}
             d = await self.brain.decide(load_prompt(name, self.cfg.prompts_dir),
                                         {**ch, "_sender": trigger.sender, "_asked": trigger.text}, msgs)
             self._track_llm(d)
@@ -303,6 +316,9 @@ class Bot:
                          overrides: dict | None = None) -> dict:
         ch = self.conversation(channel) or {**self.cfg.channel_defaults(), "name": channel}
         ch = {**ch, **(overrides or {}), "_dry_run": True}  # tools never transmit adverts from here
+        asker = next((t["sender"] for t in reversed(thread) if not t.get("own")), None) or ch.get("sender")
+        if asker:
+            ch = {"_sender": asker, "_asked": thread[-1].get("text", ""), **ch, **self.profile_ctx(ch, asker)}
         now = time.time()
         msgs = [Msg(i, channel, t.get("ts") or now - (len(thread) - i) * 30, t["sender"], t["text"],
                     bool(t.get("own")), hops=t.get("hops")) for i, t in enumerate(thread)]
@@ -375,14 +391,91 @@ class Bot:
                                         str(ch.get("name") or ""), str(ch.get("_asked") or ""))
         except ValueError as e:
             raise T.ToolError(str(e))
-        n = len(it["requests"])
+        n = asks(it)
         log.info("feature request #%d %s: %s", it["id"], "logged" if new else f"+1 ({n} asks)", it["summary"])
         text = (f"Logged as feature request #{it['id']} for the developer to review." if new else
                 f"Already on the list as #{it['id']} ({it['summary']}); added this ask ({n} so far).")
         url = self.feature_url(it["id"])
         if url:
             text += f" They can follow it online at {url} - include this link in your reply."
+        if self.cfg.value("features.notify_followers"):
+            text += f" Offer to DM them status updates: they can say 'follow #{it['id']}'."
         return text, {"id": it["id"], "new": new, "url": url}
+
+    async def note_feature(self, ch: dict, args: dict) -> tuple[str, dict]:
+        """The add_feature_note model tool: more detail on a logged request. A dry run in the Playground/replay."""
+        try:
+            fid = int(args.get("id"))
+        except (TypeError, ValueError):
+            raise T.ToolError("id must be a feature request number")
+        if ch.get("_dry_run"):
+            return f"Would add a note to #{fid} (playground: not saved).", {"dry_run": True, "id": fid}
+        try:
+            it = self.features.add_note(fid, str(args.get("note") or ""), str(ch.get("_sender") or ""),
+                                        str(ch.get("name") or ""))
+        except KeyError:
+            raise T.ToolError(f"there is no feature request #{fid}")
+        except ValueError as e:
+            raise T.ToolError(str(e))
+        log.info("feature request #%d: note added", fid)
+        text = f"Added the note to feature request #{fid} ({it['summary']})."
+        url = self.feature_url(fid)
+        if url:
+            text += f" They can follow it online at {url} - include this link in your reply."
+        return text, {"id": fid, "url": url}
+
+    def profile_ctx(self, ch: dict, sender: str) -> dict:
+        """{"_profile": ...} for the newest sender when profiles are on here and they saved one; else {}."""
+        if not ch.get("profiles") or not sender:
+            return {}
+        p = self.profiles.get(sender)
+        return {"_profile": p} if p else {}
+
+    async def profile_tool(self, ch: dict, args: dict) -> tuple[str, dict]:
+        """The my_profile model tool: DMs only (channel names can be spoofed, and a channel reply is broadcast)."""
+        if not ch.get("dm"):
+            raise T.ToolError("profiles are managed by direct message: DM me to view or change your profile")
+        who = str(ch.get("_sender") or ch.get("sender") or "").strip()
+        if not who:
+            raise T.ToolError("don't know who is asking")
+        action = str(args.get("action") or "show").strip().lower()
+        dry = bool(ch.get("_dry_run"))
+        note = " (playground: not saved)" if dry else ""
+        if action == "show":
+            desc = describe(self.profiles.get(who))
+            return (f"Saved profile for {who}: {desc}." if desc else f"No saved profile for {who}."), {"action": "show"}
+        if action == "clear":
+            if dry:
+                return f"Would forget {who}'s profile{note}.", {"action": "clear", "dry_run": True}
+            gone = self.profiles.clear(who)
+            log.info("profile of %s %s", who, "cleared" if gone else "clear asked (none saved)")
+            return (f"Forgot everything saved for {who}." if gone else f"Nothing was saved for {who}."), \
+                {"action": "clear", "cleared": gone}
+        if action != "set":
+            raise T.ToolError("action must be show, set or clear")
+        fields = {}
+        for k in ("location", "units", "about"):
+            v = str(args.get(k) or "").strip()
+            if v:
+                fields[k] = "" if v.lower() in ("none", "clear", "-") else v
+        if not fields:
+            raise T.ToolError("nothing to save: give a location, units or about")
+        if fields.get("units"):
+            fields["units"] = fields["units"].strip().lower()
+            if fields["units"] not in ("imperial", "metric"):
+                raise T.ToolError("units must be imperial or metric")
+        tail = (" I use the location as their default for weather and local questions. They can say \"clear my "
+                "profile\" any time.")
+        if dry:
+            merged = {**(self.profiles.get(who) or {}), **fields}
+            return f"Would save for {who}: {describe(merged) or 'nothing'}{note}." + tail, \
+                {"action": "set", "dry_run": True}
+        try:
+            p = self.profiles.set(who, **fields)
+        except ValueError as e:
+            raise T.ToolError(str(e))
+        log.info("profile of %s saved (%s)", who, ", ".join(sorted(fields)))
+        return f"Saved for {who}: {describe(p) or 'nothing'}." + tail, {"action": "set", "fields": sorted(fields)}
 
     def feature_url(self, fid: int | None = None) -> str:
         """The public feature list (Settings > Feature requests > Public page URL), optionally at one request."""
@@ -390,6 +483,102 @@ class Bot:
         if not base:
             return ""
         return f"{base}/#f{fid}" if fid else base + "/"
+
+    async def follow_feature(self, ch: dict, args: dict) -> tuple[str, dict]:
+        """The follow_feature model tool: a DM when a request's status changes. A dry run in the Playground."""
+        if not self.cfg.value("features.notify_followers"):
+            raise T.ToolError("status update DMs are switched off by the operator")
+        try:
+            fid = int(args.get("id"))
+        except (TypeError, ValueError):
+            raise T.ToolError("id must be a feature request number")
+        follow = args.get("follow", True) not in (False, "false", 0)
+        name = str(ch.get("_sender") or ch.get("sender") or "").strip()
+        if not name:
+            raise T.ToolError("I don't know who is asking")
+        it = next((i for i in self.features.load() if i["id"] == fid), None)
+        if not it:
+            raise T.ToolError(f"there is no feature request #{fid}")
+        if not follow:
+            if ch.get("_dry_run"):
+                return f"Would stop DMs to {name} about #{fid} (playground: not saved).", {"dry_run": True}
+            was = any(str(f.get("name", "")).lower() == name.lower() for f in it.get("followers") or [])
+            self.features.unfollow(fid, name)
+            log.info("feature request #%d: %s unfollowed", fid, name)
+            return (f"{name} will no longer get DMs about #{fid}." if was else f"{name} wasn't following #{fid}."), \
+                {"id": fid, "follow": False, "was_following": was}
+        if it.get("status") in CLOSED:
+            raise T.ToolError(f"#{fid} is already {status_label(it['status'])}, so there are no updates to follow")
+        if ch.get("_dry_run"):
+            return f"Would DM {name} when #{fid} changes status (playground: not saved).", {"dry_run": True}
+        key = self.dm_keys.get(ch["name"]) if ch.get("dm") else await self.mesh.contact_key(name)
+        if not key:
+            raise T.ToolError(f"I can't DM {name} yet: DM me or send an advert first so I can reach you")
+        try:
+            self.features.follow(fid, name, key)
+        except (KeyError, ValueError) as e:
+            raise T.ToolError(str(e))
+        log.info("feature request #%d: %s follows", fid, name)
+        return f"{name} will get a DM when #{fid} changes status (say 'unfollow #{fid}' to stop).", \
+            {"id": fid, "follow": True}
+
+    def feature_status_changed(self, item: dict, old_status: str) -> None:
+        """The admin changed a request's status (web UI): DM its followers in the background."""
+        if not item.get("followers"):
+            return
+        log.info("feature request #%d: %s -> %s, notifying %d follower(s)", item["id"], old_status, item["status"],
+                 len(item["followers"]))
+        task = asyncio.create_task(self.notify_followers(item))
+        self.notify_tasks.add(task)
+        task.add_done_callback(self.notify_tasks.discard)
+
+    def follower_text(self, item: dict, limit: int) -> str:
+        """One DM packet: the summary is shortened first so the status and link survive."""
+        url = self.feature_url(item["id"])
+        head, tail = f"Feature request #{item['id']} '", f"' is now {status_label(item['status'])}."
+        if url and blen(head + tail) + 1 + blen(url) + 10 <= limit:
+            tail += f" {url}"
+        summary = str(item.get("summary") or "")
+        room = limit - blen(head) - blen(tail)
+        if blen(summary) > room:
+            summary = cut_bytes(summary, room - 3).rstrip() + "..."
+        return head + summary + tail
+
+    async def notify_followers(self, item: dict) -> list[tuple[str, str]]:
+        """DM each follower the request's new status. Logged only when DMs aren't live or transmitting is off.
+        Returns (name, outcome) per follower."""
+        self.cfg.reload()
+        followers = item.get("followers") or []
+        if not followers or not self.cfg.value("features.notify_followers"):
+            return []
+        out: list[tuple[str, str]] = []
+        sent_any = False
+        for f in followers:
+            name = str(f.get("name") or "")
+            conv, ch = dm_name(name), self.cfg.dm_profile(name)
+            text = self.follower_text(item, int(ch["packet_text_bytes"]))
+            if ch.get("mode") != "live" or not self.cfg.enabled:
+                why = "SHADOW" if ch.get("mode") != "live" else "DISABLED"
+                log.info("[%s] %s would DM %s: %s", conv, why, name, text)
+                out.append((name, why.lower()))
+                continue
+            key = f.get("key") or await self.mesh.contact_key(name)
+            if not key:
+                log.warning("[%s] can't DM %s about #%d: no contact key", conv, name, item["id"])
+                out.append((name, "no_key"))
+                continue
+            if sent_any:
+                await asyncio.sleep(float(ch["part_gap_s"]))
+            sent_any = True
+            self.sent.append((time.time(), conv, ""))  # counts toward the DM hourly cap and stats
+            if await self.mesh.send_dm(key, text):
+                self.history.add(conv, self.cfg.bot_name, text, own=True)
+                log.info("[%s] SENT %s", conv, text)
+                out.append((name, "sent"))
+            else:
+                log.warning("[%s] status DM to %s not delivered: %s", conv, name, text)
+                out.append((name, "send_failed"))
+        return out
 
     async def request_advert(self, ch: dict) -> tuple[str, dict]:
         """The send_advert model tool: rate-limited, and a dry run outside live mode."""
@@ -481,6 +670,7 @@ class Bot:
                        "recent": [{"ts": a[0], "source": a[1], "flood": a[2], "error": a[3]}
                                   for a in list(self.adverts)[-5:]]},
             "features": {"new": self.features.open_count()},
+            "profiles": self.profiles.count(),
             "last_24h": self.history.counts(now - 86400),
         }
 

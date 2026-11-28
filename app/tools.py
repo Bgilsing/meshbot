@@ -378,14 +378,47 @@ DEFS["request_feature"] = {
                    "integration or setting). Not for things you can already do, impossible or harmful requests.",
     "parameters": {"type": "object", "properties": {
         "summary": {"type": "string", "description": "Short title, e.g. 'Lightning strike alerts near a node'"},
-        "details": {"type": "string", "description": "What was asked, what it would need (data source, "
-                                                     "behaviour), and why it would help. A few sentences."}},
+        "details": {"type": "string", "description": "The feature itself: what it would do, what it would need "
+                                                     "(data source, behaviour), and why it would help. A few "
+                                                     "sentences. Never who asked, their name or callsign, or "
+                                                     "which channel."}},
         "required": ["summary", "details"]}}
+
+DEFS["add_feature_note"] = {
+    "description": "Add more detail to a feature request that is already logged (by number, e.g. #3), instead of "
+                   "logging a new one.",
+    "parameters": {"type": "object", "properties": {
+        "id": {"type": "integer", "description": "The feature request number"},
+        "note": {"type": "string", "description": "The added detail about the feature itself. Never who asked, "
+                                                  "their name or callsign, or which channel."}},
+        "required": ["id", "note"]}}
 
 DEFS["send_advert"] = {
     "description": "Broadcast the bot's advert now, so nodes can add it as a contact and DM it. Only when someone "
                    "asks for an advert. Rate-limited.",
     "parameters": {"type": "object", "properties": {}}}
+
+DEFS["my_profile"] = {
+    "description": "Show, save or forget what the user asked you to remember about them: their location (city, "
+                   "'City, ST' or ZIP code), preferred units, and a short line about themselves. Direct messages "
+                   "only.",
+    "parameters": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["show", "set", "clear"],
+                   "description": "show = read it back, set = save the fields given, clear = forget everything"},
+        "location": {"type": "string", "description": "For set: city, 'City, ST' or ZIP. Empty = unchanged, "
+                                                      "'none' = forget it"},
+        "units": {"type": "string", "description": "For set: imperial or metric. Empty = unchanged, 'none' = "
+                                                   "forget it"},
+        "about": {"type": "string", "description": "For set: a short line about them, e.g. 'ham since 2010, runs "
+                                                   "a solar repeater'. Empty = unchanged, 'none' = forget it"}},
+        "required": ["action", "location", "units", "about"]}}
+DEFS["follow_feature"] = {
+    "description": "Sign the asker up for (or off) a direct message when a feature request's status changes "
+                   "(planned, done...). Only when they ask to follow / watch / get updates on, or unfollow, a request.",
+    "parameters": {"type": "object", "properties": {
+        "id": {"type": "integer", "description": "The feature request number, e.g. 12 for '#12'"},
+        "follow": {"type": "boolean", "description": "true to follow (the usual case), false to stop updates"}},
+        "required": ["id", "follow"]}}
 
 MESH_TOOLS = ("mesh_node", "mesh_nodes", "mesh_overview", "mesh_hops", "repeater_status", "repeater_neighbors")
 
@@ -404,6 +437,12 @@ def enabled_tools(channel: dict) -> list[str]:
         names.append("send_advert")
     if channel.get("feature_requests"):
         names.append("request_feature")
+    if channel.get("feature_requests"):
+        names.append("add_feature_note")
+    if channel.get("profiles"):
+        names.append("my_profile")
+    if channel.get("feature_requests") and channel.get("_follow_features"):  # set by Brain.decide from settings
+        names.append("follow_feature")
     return names
 
 
@@ -419,6 +458,12 @@ def summarize_args(name: str, args: dict) -> str:
         if args.get("live"):
             bits.append("live")
         return " ".join(bits)[:200]
+    if name == "add_feature_note":
+        return f"#{args.get('id')} {args.get('note') or ''}".strip()[:200]
+    if name == "my_profile":
+        return " ".join(str(args.get(k) or "") for k in ("action", "location", "units", "about")).strip()[:200]
+    if name == "follow_feature":
+        return f"#{args.get('id')} {'unfollow' if args.get('follow') is False else 'follow'}"
     return str(args.get("query") or args.get("url") or args.get("location") or args.get("callsign")
                or args.get("summary") or "")[:200]
 

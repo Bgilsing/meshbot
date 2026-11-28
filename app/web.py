@@ -428,8 +428,14 @@ async def features(request):
 @routes.patch("/api/features/{fid}")
 async def feature_update(request):
     body = await request.json()
+    bot = request.app[BOT]
     try:
-        return J(request.app[BOT].features.update(int(request.match_info["fid"]), body))
+        fid = int(request.match_info["fid"])
+        old = next((i.get("status") for i in bot.features.load() if i["id"] == fid), None)
+        item = bot.features.update(fid, body)
+        if old is not None and item.get("status") != old:
+            bot.feature_status_changed(item, old)  # DMs followers in the background
+        return J(item)
     except KeyError as e:
         return J({"error": str(e)}, 404)
     except ValueError as e:
@@ -442,6 +448,18 @@ async def feature_delete(request):
         request.app[BOT].features.delete(int(request.match_info["fid"]))
     except KeyError as e:
         return J({"error": str(e)}, 404)
+    return J({"ok": True})
+
+
+@routes.get("/api/profiles")
+async def profiles(request):
+    return J(request.app[BOT].profiles.all())
+
+
+@routes.delete("/api/profiles/{name}")
+async def profile_delete(request):
+    if not request.app[BOT].profiles.clear(request.match_info["name"]):
+        return J({"error": "no such profile"}, 404)
     return J({"ok": True})
 
 

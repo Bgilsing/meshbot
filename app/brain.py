@@ -17,6 +17,7 @@ from .history import Msg
 from . import tools as T
 from .hass import HassTools
 from .callsign import CallsignLookup
+from .profiles import describe
 
 log = logging.getLogger("meshbot.brain")
 
@@ -116,16 +117,33 @@ def tool_rules(channel: dict, max_calls: int) -> str:
         out.append("- When someone asks for something you can't do (no tool or data for it) but that could "
                    "plausibly be built, call request_feature once with a short summary and details, then tell "
                    "them you've logged it for the developer to review. Don't promise it will be built. Don't log "
-                   "things you can already do.")
+                   "things you can already do. Details describe only the feature itself: never who asked, their "
+                   "name or callsign, or which channel.")
         url = channel.get("_features_url")
         if url:
             out.append(f"- The public feature request list is at {url.rstrip('/')}/ . When you log a request, "
                        "include the link the tool gives you. Share the list's link whenever someone asks about "
                        "feature requests or what's planned.")
+    if "add_feature_note" in names:
+        out.append("- When someone adds detail to a feature request that is already logged (e.g. 'add to #3: ...'), "
+                   "call add_feature_note with the request number and the detail. If they mean the request just "
+                   "logged in this thread, use that number. Don't create a new request for added detail. The note "
+                   "describes only the feature, never who asked, their name or callsign, or which channel.")
+    if "follow_feature" in names:
+        out.append("- When someone asks to follow, watch, get updates on, or unfollow a feature request, call "
+                   "follow_feature with its number (follow=false to stop). After logging a request with "
+                   "request_feature, offer the asker DM updates once (\"say 'follow #N'\"); don't repeat the offer.")
     if "send_advert" in names:
         out.append("- send_advert broadcasts your advert so nodes can add you as a contact and send you direct "
                    "messages. Call it only when someone asks you to advert / advertise / announce yourself, then "
                    "say whether it went out.")
+    if "my_profile" in names:
+        out.append("- When someone asks you to remember, update, show or forget their location, units or info about "
+                   "themselves, call my_profile (a ZIP code is a valid location). Saving and showing work only in "
+                   "direct messages; on a channel, tell them to DM you.")
+    elif channel.get("_dm_profiles") and not channel.get("dm"):
+        out.append("- People can have you remember their location, units and a line about themselves by direct "
+                   "message (a ZIP code works). If someone here asks to save, see or clear that, tell them to DM you.")
     if ha:
         control = channel.get("home_assistant") == "control"
         if control:
@@ -200,6 +218,22 @@ def parse_json(content: str) -> dict:
         raise
 
 
+def profile_of(channel: dict) -> dict:
+    """The newest sender's saved profile, when profiles are on in this conversation (set by Bot as _profile)."""
+    return (channel.get("_profile") or {}) if channel.get("profiles") else {}
+
+
+def profile_rule(channel: dict) -> str:
+    """System prompt lines about the newest sender's saved profile; empty when there is none."""
+    desc = describe(profile_of(channel))
+    if not desc:
+        return ""
+    who = channel.get("_sender") or profile_of(channel).get("name") or "the sender"
+    return (f"\n\n## The asker\n- About {who} (their saved profile): {desc}.\n"
+            "- Use a saved profile quietly to personalize; on a channel don't recite someone's saved profile details "
+            "unless they ask. (A weather answer naming their city is fine.)")
+
+
 OFFLINE_NOTE = ("\n- NOTE: your primary model was unreachable, so the internet may be down. If tools fail, answer "
                 "from your own knowledge and briefly say live data is unavailable right now.")
 
@@ -216,6 +250,9 @@ class Brain:
         self.meshtools = None  # set by Bot (needs the companion connection)
         self.advert_hook = None  # set by Bot: async (channel) -> (text, meta)
         self.feature_hook = None  # set by Bot: async (channel, args) -> (text, meta)
+        self.feature_note_hook = None  # set by Bot: async (channel, args) -> (text, meta)
+        self.profile_hook = None  # set by Bot: async (channel, args) -> (text, meta)
+        self.follow_hook = None  # set by Bot: async (channel, args) -> (text, meta)
         self.hass = HassTools(self)
         self.callsigns = CallsignLookup(cfg, lambda: self.client)
 
@@ -325,9 +362,14 @@ class Brain:
     def build_prompts(self, system_prompt: str, channel: dict, msgs: list[Msg]) -> tuple[str, str]:
         bot = self.cfg.bot_name
         channel = {**channel, "weather_location": self.cfg.value("tools.weather_location"),
-                   "_features_url": str(self.cfg.value("features.public_url") or "").strip()}
+                   "_features_url": str(self.cfg.value("features.public_url") or "").strip(),
+                   "_dm_profiles": bool(self.cfg.value("direct.profiles"))}
+        prof = profile_of(channel)
+        if prof.get("location"):
+            channel["weather_location"] = prof["location"]
         system = (system_prompt.replace("{bot_name}", bot) + "\n\n"
                   + runtime_rules(bot, channel, max_searches=int(self.cfg.value("tools.max_searches"))))
+        system += profile_rule(channel)
         if channel.get("dm"):
             user = (f"Direct messages between you and {channel.get('sender') or channel['name'][1:]}, oldest first. "
                     "The newest message is marked >>>.\n\n" + format_thread(msgs, bot)
@@ -339,7 +381,8 @@ class Brain:
         return system, user
 
     async def decide(self, system_prompt: str, channel: dict, msgs: list[Msg]) -> Decision:
-        channel = {**channel, "_ha_defs": await self.hass.defs_for(channel)}
+        channel = {**channel, "_ha_defs": await self.hass.defs_for(channel),
+                   "_follow_features": bool(self.cfg.value("features.notify_followers"))}
         system, user = self.build_prompts(system_prompt, channel, msgs)
         d = await self._decide_raw(system, user, channel=channel)
         if channel.get("dm") and not d.error and not d.respond:
@@ -395,6 +438,14 @@ class Brain:
             if self.feature_hook is None:
                 raise T.ToolError("feature requests are not available")
             return await self.feature_hook(channel or {}, args)
+        if name == "add_feature_note":
+            if self.feature_note_hook is None:
+                raise T.ToolError("feature requests are not available")
+            return await self.feature_note_hook(channel or {}, args)
+        if name == "follow_feature":
+            if self.follow_hook is None:
+                raise T.ToolError("following feature requests is not available")
+            return await self.follow_hook(channel or {}, args)
         if name == "callsign_lookup":
             return await self.callsigns.lookup(str(args.get("callsign") or ""))
         if name in T.MESH_TOOLS:
@@ -411,11 +462,17 @@ class Brain:
             text, meta = await T.fetch_page(str(args.get("url", "")), str(args.get("look_for", "")),
                                             int(tcfg["page_max_chars"]))
             return text, meta
+        if name == "my_profile":
+            if self.profile_hook is None:
+                raise T.ToolError("profiles are not available")
+            return await self.profile_hook(channel or {}, args)
         if name == "weather":
-            place = str(args.get("location") or "").strip() or str(tcfg["weather_location"] or "").strip()
+            prof = profile_of(channel or {})
+            place = (str(args.get("location") or "").strip() or str(prof.get("location") or "").strip()
+                     or str(tcfg["weather_location"] or "").strip())
             if not place:
                 raise T.ToolError("no location given and no default weather location is set")
-            return await T.weather(self.client, place, str(tcfg["weather_units"]))
+            return await T.weather(self.client, place, str(prof.get("units") or tcfg["weather_units"]))
         raise T.ToolError(f"unknown tool {name}")
 
     async def search(self, query: str) -> tuple[str, int]:

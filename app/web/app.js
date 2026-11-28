@@ -295,13 +295,15 @@ TABS.features = async main => {
     const details = h("textarea", { style: "min-height:90px" }); details.value = it.details || "";
     const notes = h("textarea", { style: "min-height:50px", placeholder: "Your notes (included in the issue, never public)" }); notes.value = it.notes || "";
     const pub = h("input", { type: "checkbox", checked: it.public !== false, onchange: () => save(it, { public: pub.checked }, pub.checked ? "Shown publicly" : "Hidden from the public page") });
-    const asks = (it.requests || []).slice().reverse();
+    const reqs = (it.requests || []).slice().reverse(), nAsks = reqs.filter(r => !r.note).length;  // notes aren't asks
     return h("div", { class: "card" },
       h("h2", {}, h("span", {}, `#${it.id} ${it.summary}`),
         h("span", { class: "row" }, h("span", { class: "badge " + (it.status === "new" ? "shadow" : it.status === "done" ? "sent" : "silent") }, it.status),
-          h("span", { class: "muted small" }, `${asks.length} ask${asks.length === 1 ? "" : "s"} · ${ago(it.updated)}`))),
+          h("span", { class: "muted small", title: (it.followers || []).map(f => f.name).join(", ") },
+            `${nAsks} ask${nAsks === 1 ? "" : "s"}${(it.followers || []).length ? ` · ${it.followers.length} following` : ""} · ${ago(it.updated)}`))),
       h("details", {}, h("summary", {}, "Who asked"),
-        ...asks.map(r => h("div", { class: "small" }, h("b", {}, r.sender || "?"), ` in ${r.channel || "?"} · ${fmtDT(r.time)}: `, h("span", { class: "muted" }, r.text || "")))),
+        ...reqs.map(r => h("div", { class: "small" }, r.note ? h("span", { class: "badge silent", style: "margin-right:6px" }, "note") : "",
+          h("b", {}, r.sender || "?"), ` in ${r.channel || "?"} · ${fmtDT(r.time)}: `, h("span", { class: "muted" }, r.text || "")))),
       h("div", { class: "grid2", style: "margin-top:8px" },
         h("label", {}, "Title"), summary, h("label", {}, "Details"), details, h("label", {}, "Notes"), notes, h("label", {}, "Status"), status,
         h("label", {}, "Public"), h("label", { class: "row" }, pub, h("span", { class: "muted small" }, it.status === "declined" ? "Declined requests are never public." : "Show on the public feature list"))),
@@ -321,6 +323,24 @@ TABS.features = async main => {
     h("div", { class: "muted small" }, "Things people asked the bot for that it couldn't do but that could be built. The bot logs them (switch per channel: \"Log feature requests\"); repeat asks add to the same entry. Review, edit, then \"Submit as issue\" opens a pre-filled GitHub issue with no names or channels in it. If PUBLIC_PORT is set, a read-only public page lists the titles, status and ask counts (never who asked, where or your notes); declined and un-ticked ones are left out.")),
     ...(shown.length ? shown.map(cardFor) : [h("div", { class: "card muted" }, "Nothing here yet.")]));
   state.status = await api("GET", "/api/status"); updateHeader(state.status);
+};
+
+// ----- Profiles -----
+TABS.profiles = async main => {
+  const items = await api("GET", "/api/profiles");
+  const del = async p => {
+    if (!confirm(`Delete the profile of ${p.name}?`)) return;
+    await api("DELETE", `/api/profiles/${encodeURIComponent(p.name)}`); toast("Deleted"); showTab("profiles");
+  };
+  main.append(h("div", { class: "card" },
+    h("h2", {}, h("span", {}, "User profiles"), h("span", { class: "muted small" }, `${items.length} saved`)),
+    h("div", { class: "muted small" }, "What people asked the bot to remember about them by direct message: a location (their default for weather and local questions), units and a short line about themselves. Saving or viewing one is DM-only, because channel names can be spoofed; switch \"User profiles\" on per channel to let saved profiles personalize answers there. People can say \"clear my profile\" by DM any time. Stored in data/profiles.json."),
+    items.length ? h("table", { style: "margin-top:8px" },
+      h("tr", {}, h("th", {}, "Name"), h("th", {}, "Location"), h("th", {}, "Units"), h("th", {}, "About"), h("th", {}, "Updated"), h("th", {}, "")),
+      ...items.map(p => h("tr", {}, h("td", {}, h("b", {}, p.name)), h("td", {}, p.location || ""), h("td", {}, p.units || ""),
+        h("td", { class: "small" }, p.about || ""), h("td", { class: "muted small" }, p.updated ? ago(p.updated) : ""),
+        h("td", {}, h("button", { onclick: () => del(p) }, "Delete")))))
+      : h("div", { class: "muted", style: "margin-top:8px" }, "Nobody has saved a profile yet.")));
 };
 
 // ----- Live -----
