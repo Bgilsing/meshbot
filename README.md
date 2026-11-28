@@ -93,6 +93,7 @@ the companion on its own.
 - `data/history.db`: messages and decisions. `data/decisions.jsonl` is a copy of the decisions for `jq`.
 - `data/state.json`: when the last advert went out.
 - `data/features.json`: feature requests logged by the bot.
+- `data/profiles.json`: user profiles (what people asked the bot to remember about them).
 - `.env`: host settings, plus optional `LITELLM_API_KEY`, `OPENHOP_API_KEY`, `WEB_PASSWORD` and `secret_env`
   values. Anything set in the UI wins.
 - `app/schema.py`: every setting, declared once. The UI forms and validation are generated from it, so adding a
@@ -166,6 +167,20 @@ CLI replay: `docker compose exec meshbot python -m app.replay --last 20 --change
 - **Sharing the link:** set Settings > Feature requests > "Public page URL" to the page's public address. When the
   bot logs a request it includes a link straight to it (`<url>/#f12`, highlighted on the page), and it shares the
   list's link when someone asks what's been requested or planned. Blank = never mentioned.
+
+### User profiles
+- People can ask the bot by DM to remember their location (a city, "City, ST" or ZIP code), preferred units
+  (imperial or metric) and a short line about themselves ("ham since 2010, runs a solar repeater"). The model saves
+  them with the `my_profile` tool, keyed by the sender's name, in `data/profiles.json`. No points, no tracking:
+  just what they asked it to remember.
+- The bot then uses the profile quietly: the location becomes their default for weather and local questions, and
+  their units are used for weather. It doesn't recite a profile on a channel unless asked.
+- **Saving or viewing is DM-only.** Channel sender names are just text and can be spoofed, so anyone could claim
+  someone else's name; and anything shown on a channel is broadcast. On a channel the bot tells people to DM it.
+- Switched with "User profiles": on for DMs, off for channels by default. Turned on for a channel, saved profiles
+  personalize answers there too (read-only).
+- People forget theirs by DMing "clear my profile". The **Profiles** tab lists every profile with a Delete button.
+  The Playground never saves one.
 
 ### Failover
 Blank model fields use Settings > Model, and `none` turns a channel's fallback off. The primary gets

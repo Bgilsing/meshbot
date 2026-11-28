@@ -17,6 +17,7 @@ from . import tools as T
 from .config import DATA, Config, atomic_write, bootstrap, is_dm, load_prompt
 from .features import FeatureList, asks
 from .history import History, Msg
+from .profiles import ProfileStore, describe
 from .mesh import Incoming, Mesh
 from .meshdata import MeshTools
 
@@ -80,6 +81,8 @@ class Bot:
         self.features = FeatureList(DATA / "features.json")
         self.brain.feature_hook = self.log_feature
         self.brain.feature_note_hook = self.note_feature
+        self.profiles = ProfileStore(DATA / "profiles.json")
+        self.brain.profile_hook = self.profile_tool
 
     # ---------- small persistent state ----------
     def _load_state(self) -> dict:
@@ -151,6 +154,7 @@ class Bot:
             if not msgs or msgs[-1].own or self.cfg.ignored(msgs[-1].sender):
                 return
             trigger = msgs[-1]
+            ch = {**ch, **self.profile_ctx(ch, trigger.sender)}
             d = await self.brain.decide(load_prompt(name, self.cfg.prompts_dir),
                                         {**ch, "_sender": trigger.sender, "_asked": trigger.text}, msgs)
             self._track_llm(d)
@@ -304,6 +308,9 @@ class Bot:
                          overrides: dict | None = None) -> dict:
         ch = self.conversation(channel) or {**self.cfg.channel_defaults(), "name": channel}
         ch = {**ch, **(overrides or {}), "_dry_run": True}  # tools never transmit adverts from here
+        asker = next((t["sender"] for t in reversed(thread) if not t.get("own")), None) or ch.get("sender")
+        if asker:
+            ch = {"_sender": asker, "_asked": thread[-1].get("text", ""), **ch, **self.profile_ctx(ch, asker)}
         now = time.time()
         msgs = [Msg(i, channel, t.get("ts") or now - (len(thread) - i) * 30, t["sender"], t["text"],
                     bool(t.get("own")), hops=t.get("hops")) for i, t in enumerate(thread)]
@@ -407,6 +414,59 @@ class Bot:
             text += f" They can follow it online at {url} - include this link in your reply."
         return text, {"id": fid, "url": url}
 
+    def profile_ctx(self, ch: dict, sender: str) -> dict:
+        """{"_profile": ...} for the newest sender when profiles are on here and they saved one; else {}."""
+        if not ch.get("profiles") or not sender:
+            return {}
+        p = self.profiles.get(sender)
+        return {"_profile": p} if p else {}
+
+    async def profile_tool(self, ch: dict, args: dict) -> tuple[str, dict]:
+        """The my_profile model tool: DMs only (channel names can be spoofed, and a channel reply is broadcast)."""
+        if not ch.get("dm"):
+            raise T.ToolError("profiles are managed by direct message: DM me to view or change your profile")
+        who = str(ch.get("_sender") or ch.get("sender") or "").strip()
+        if not who:
+            raise T.ToolError("don't know who is asking")
+        action = str(args.get("action") or "show").strip().lower()
+        dry = bool(ch.get("_dry_run"))
+        note = " (playground: not saved)" if dry else ""
+        if action == "show":
+            desc = describe(self.profiles.get(who))
+            return (f"Saved profile for {who}: {desc}." if desc else f"No saved profile for {who}."), {"action": "show"}
+        if action == "clear":
+            if dry:
+                return f"Would forget {who}'s profile{note}.", {"action": "clear", "dry_run": True}
+            gone = self.profiles.clear(who)
+            log.info("profile of %s %s", who, "cleared" if gone else "clear asked (none saved)")
+            return (f"Forgot everything saved for {who}." if gone else f"Nothing was saved for {who}."), \
+                {"action": "clear", "cleared": gone}
+        if action != "set":
+            raise T.ToolError("action must be show, set or clear")
+        fields = {}
+        for k in ("location", "units", "about"):
+            v = str(args.get(k) or "").strip()
+            if v:
+                fields[k] = "" if v.lower() in ("none", "clear", "-") else v
+        if not fields:
+            raise T.ToolError("nothing to save: give a location, units or about")
+        if fields.get("units"):
+            fields["units"] = fields["units"].strip().lower()
+            if fields["units"] not in ("imperial", "metric"):
+                raise T.ToolError("units must be imperial or metric")
+        tail = (" I use the location as their default for weather and local questions. They can say \"clear my "
+                "profile\" any time.")
+        if dry:
+            merged = {**(self.profiles.get(who) or {}), **fields}
+            return f"Would save for {who}: {describe(merged) or 'nothing'}{note}." + tail, \
+                {"action": "set", "dry_run": True}
+        try:
+            p = self.profiles.set(who, **fields)
+        except ValueError as e:
+            raise T.ToolError(str(e))
+        log.info("profile of %s saved (%s)", who, ", ".join(sorted(fields)))
+        return f"Saved for {who}: {describe(p) or 'nothing'}." + tail, {"action": "set", "fields": sorted(fields)}
+
     def feature_url(self, fid: int | None = None) -> str:
         """The public feature list (Settings > Feature requests > Public page URL), optionally at one request."""
         base = str(self.cfg.value("features.public_url") or "").strip().rstrip("/")
@@ -504,6 +564,7 @@ class Bot:
                        "recent": [{"ts": a[0], "source": a[1], "flood": a[2], "error": a[3]}
                                   for a in list(self.adverts)[-5:]]},
             "features": {"new": self.features.open_count()},
+            "profiles": self.profiles.count(),
             "last_24h": self.history.counts(now - 86400),
         }
 
