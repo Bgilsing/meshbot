@@ -181,6 +181,23 @@ class Mesh:
                     log.debug("contact refresh failed: %s", e)
         return f"node {prefix[:8]}"
 
+    async def contact_key(self, name: str) -> str | None:
+        """Public key (hex) of the contact advertising as `name` (any case): cache, then one refresh. None when
+        unknown or not connected."""
+        name = (name or "").strip()
+        if not name or not self.connected:
+            return None
+        for attempt in range(2):
+            c = self.mc.get_contact_by_name(name)
+            if c and c.get("public_key"):
+                return str(c["public_key"])
+            if attempt == 0:
+                try:
+                    await self.mc.commands.get_contacts()
+                except Exception as e:
+                    log.debug("contact refresh failed: %s", e)
+        return None
+
     async def _on_direct_msg(self, event) -> None:
         p = event.payload or {}
         if p.get("txt_type", 0) != 0:  # CLI commands / signed data, not chat

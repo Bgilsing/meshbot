@@ -12,13 +12,14 @@ from datetime import datetime
 import httpx
 
 from .brain import Brain, Decision
-from .compress import blen, clean, fit, paginate, part_budget
+from .compress import blen, clean, cut_bytes, fit, paginate, part_budget
 from . import tools as T
-from .config import DATA, Config, atomic_write, bootstrap, is_dm, load_prompt
-from .features import FeatureList
+from .config import DATA, Config, atomic_write, bootstrap, dm_name, is_dm, load_prompt
+from .features import CLOSED, FeatureList
 from .history import History, Msg
 from .mesh import Incoming, Mesh
 from .meshdata import MeshTools
+from .public import GROUPS
 
 log = logging.getLogger("meshbot")
 
@@ -36,6 +37,11 @@ def more_request(text: str, bot_name: str) -> int | None:
     if not m:
         return None
     return int(m.group(1)) if m.group(1) else 0
+
+
+def status_label(status: str) -> str:
+    """A feature request status as the public page names it ("approved" -> "Planned")."""
+    return dict(GROUPS).get(status) or str(status).capitalize()
 
 
 def msg_dict(m: Msg) -> dict:
@@ -79,6 +85,8 @@ class Bot:
         self.brain.advert_hook = self.request_advert
         self.features = FeatureList(DATA / "features.json")
         self.brain.feature_hook = self.log_feature
+        self.brain.follow_hook = self.follow_feature
+        self.notify_tasks: set[asyncio.Task] = set()       # follower DMs in flight (kept so they aren't GC'd)
 
     # ---------- small persistent state ----------
     def _load_state(self) -> dict:
@@ -382,6 +390,8 @@ class Bot:
         url = self.feature_url(it["id"])
         if url:
             text += f" They can follow it online at {url} - include this link in your reply."
+        if self.cfg.value("features.notify_followers"):
+            text += f" Offer to DM them status updates: they can say 'follow #{it['id']}'."
         return text, {"id": it["id"], "new": new, "url": url}
 
     def feature_url(self, fid: int | None = None) -> str:
@@ -390,6 +400,102 @@ class Bot:
         if not base:
             return ""
         return f"{base}/#f{fid}" if fid else base + "/"
+
+    async def follow_feature(self, ch: dict, args: dict) -> tuple[str, dict]:
+        """The follow_feature model tool: a DM when a request's status changes. A dry run in the Playground."""
+        if not self.cfg.value("features.notify_followers"):
+            raise T.ToolError("status update DMs are switched off by the operator")
+        try:
+            fid = int(args.get("id"))
+        except (TypeError, ValueError):
+            raise T.ToolError("id must be a feature request number")
+        follow = args.get("follow", True) not in (False, "false", 0)
+        name = str(ch.get("_sender") or ch.get("sender") or "").strip()
+        if not name:
+            raise T.ToolError("I don't know who is asking")
+        it = next((i for i in self.features.load() if i["id"] == fid), None)
+        if not it:
+            raise T.ToolError(f"there is no feature request #{fid}")
+        if not follow:
+            if ch.get("_dry_run"):
+                return f"Would stop DMs to {name} about #{fid} (playground: not saved).", {"dry_run": True}
+            was = any(str(f.get("name", "")).lower() == name.lower() for f in it.get("followers") or [])
+            self.features.unfollow(fid, name)
+            log.info("feature request #%d: %s unfollowed", fid, name)
+            return (f"{name} will no longer get DMs about #{fid}." if was else f"{name} wasn't following #{fid}."), \
+                {"id": fid, "follow": False, "was_following": was}
+        if it.get("status") in CLOSED:
+            raise T.ToolError(f"#{fid} is already {status_label(it['status'])}, so there are no updates to follow")
+        if ch.get("_dry_run"):
+            return f"Would DM {name} when #{fid} changes status (playground: not saved).", {"dry_run": True}
+        key = self.dm_keys.get(ch["name"]) if ch.get("dm") else await self.mesh.contact_key(name)
+        if not key:
+            raise T.ToolError(f"I can't DM {name} yet: DM me or send an advert first so I can reach you")
+        try:
+            self.features.follow(fid, name, key)
+        except (KeyError, ValueError) as e:
+            raise T.ToolError(str(e))
+        log.info("feature request #%d: %s follows", fid, name)
+        return f"{name} will get a DM when #{fid} changes status (say 'unfollow #{fid}' to stop).", \
+            {"id": fid, "follow": True}
+
+    def feature_status_changed(self, item: dict, old_status: str) -> None:
+        """The admin changed a request's status (web UI): DM its followers in the background."""
+        if not item.get("followers"):
+            return
+        log.info("feature request #%d: %s -> %s, notifying %d follower(s)", item["id"], old_status, item["status"],
+                 len(item["followers"]))
+        task = asyncio.create_task(self.notify_followers(item))
+        self.notify_tasks.add(task)
+        task.add_done_callback(self.notify_tasks.discard)
+
+    def follower_text(self, item: dict, limit: int) -> str:
+        """One DM packet: the summary is shortened first so the status and link survive."""
+        url = self.feature_url(item["id"])
+        head, tail = f"Feature request #{item['id']} '", f"' is now {status_label(item['status'])}."
+        if url and blen(head + tail) + 1 + blen(url) + 10 <= limit:
+            tail += f" {url}"
+        summary = str(item.get("summary") or "")
+        room = limit - blen(head) - blen(tail)
+        if blen(summary) > room:
+            summary = cut_bytes(summary, room - 3).rstrip() + "..."
+        return head + summary + tail
+
+    async def notify_followers(self, item: dict) -> list[tuple[str, str]]:
+        """DM each follower the request's new status. Logged only when DMs aren't live or transmitting is off.
+        Returns (name, outcome) per follower."""
+        self.cfg.reload()
+        followers = item.get("followers") or []
+        if not followers or not self.cfg.value("features.notify_followers"):
+            return []
+        out: list[tuple[str, str]] = []
+        sent_any = False
+        for f in followers:
+            name = str(f.get("name") or "")
+            conv, ch = dm_name(name), self.cfg.dm_profile(name)
+            text = self.follower_text(item, int(ch["packet_text_bytes"]))
+            if ch.get("mode") != "live" or not self.cfg.enabled:
+                why = "SHADOW" if ch.get("mode") != "live" else "DISABLED"
+                log.info("[%s] %s would DM %s: %s", conv, why, name, text)
+                out.append((name, why.lower()))
+                continue
+            key = f.get("key") or await self.mesh.contact_key(name)
+            if not key:
+                log.warning("[%s] can't DM %s about #%d: no contact key", conv, name, item["id"])
+                out.append((name, "no_key"))
+                continue
+            if sent_any:
+                await asyncio.sleep(float(ch["part_gap_s"]))
+            sent_any = True
+            self.sent.append((time.time(), conv, ""))  # counts toward the DM hourly cap and stats
+            if await self.mesh.send_dm(key, text):
+                self.history.add(conv, self.cfg.bot_name, text, own=True)
+                log.info("[%s] SENT %s", conv, text)
+                out.append((name, "sent"))
+            else:
+                log.warning("[%s] status DM to %s not delivered: %s", conv, name, text)
+                out.append((name, "send_failed"))
+        return out
 
     async def request_advert(self, ch: dict) -> tuple[str, dict]:
         """The send_advert model tool: rate-limited, and a dry run outside live mode."""

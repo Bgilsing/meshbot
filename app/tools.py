@@ -387,6 +387,14 @@ DEFS["send_advert"] = {
                    "asks for an advert. Rate-limited.",
     "parameters": {"type": "object", "properties": {}}}
 
+DEFS["follow_feature"] = {
+    "description": "Sign the asker up for (or off) a direct message when a feature request's status changes "
+                   "(planned, done...). Only when they ask to follow / watch / get updates on, or unfollow, a request.",
+    "parameters": {"type": "object", "properties": {
+        "id": {"type": "integer", "description": "The feature request number, e.g. 12 for '#12'"},
+        "follow": {"type": "boolean", "description": "true to follow (the usual case), false to stop updates"}},
+        "required": ["id", "follow"]}}
+
 MESH_TOOLS = ("mesh_node", "mesh_nodes", "mesh_overview", "mesh_hops", "repeater_status", "repeater_neighbors")
 
 
@@ -404,6 +412,8 @@ def enabled_tools(channel: dict) -> list[str]:
         names.append("send_advert")
     if channel.get("feature_requests"):
         names.append("request_feature")
+    if channel.get("feature_requests") and channel.get("_follow_features"):  # set by Brain.decide from settings
+        names.append("follow_feature")
     return names
 
 
@@ -419,6 +429,8 @@ def summarize_args(name: str, args: dict) -> str:
         if args.get("live"):
             bits.append("live")
         return " ".join(bits)[:200]
+    if name == "follow_feature":
+        return f"#{args.get('id')} {'unfollow' if args.get('follow') is False else 'follow'}"
     return str(args.get("query") or args.get("url") or args.get("location") or args.get("callsign")
                or args.get("summary") or "")[:200]
 

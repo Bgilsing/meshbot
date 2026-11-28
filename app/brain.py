@@ -122,6 +122,10 @@ def tool_rules(channel: dict, max_calls: int) -> str:
             out.append(f"- The public feature request list is at {url.rstrip('/')}/ . When you log a request, "
                        "include the link the tool gives you. Share the list's link whenever someone asks about "
                        "feature requests or what's planned.")
+    if "follow_feature" in names:
+        out.append("- When someone asks to follow, watch, get updates on, or unfollow a feature request, call "
+                   "follow_feature with its number (follow=false to stop). After logging a request with "
+                   "request_feature, offer the asker DM updates once (\"say 'follow #N'\"); don't repeat the offer.")
     if "send_advert" in names:
         out.append("- send_advert broadcasts your advert so nodes can add you as a contact and send you direct "
                    "messages. Call it only when someone asks you to advert / advertise / announce yourself, then "
@@ -216,6 +220,7 @@ class Brain:
         self.meshtools = None  # set by Bot (needs the companion connection)
         self.advert_hook = None  # set by Bot: async (channel) -> (text, meta)
         self.feature_hook = None  # set by Bot: async (channel, args) -> (text, meta)
+        self.follow_hook = None  # set by Bot: async (channel, args) -> (text, meta)
         self.hass = HassTools(self)
         self.callsigns = CallsignLookup(cfg, lambda: self.client)
 
@@ -339,7 +344,8 @@ class Brain:
         return system, user
 
     async def decide(self, system_prompt: str, channel: dict, msgs: list[Msg]) -> Decision:
-        channel = {**channel, "_ha_defs": await self.hass.defs_for(channel)}
+        channel = {**channel, "_ha_defs": await self.hass.defs_for(channel),
+                   "_follow_features": bool(self.cfg.value("features.notify_followers"))}
         system, user = self.build_prompts(system_prompt, channel, msgs)
         d = await self._decide_raw(system, user, channel=channel)
         if channel.get("dm") and not d.error and not d.respond:
@@ -395,6 +401,10 @@ class Brain:
             if self.feature_hook is None:
                 raise T.ToolError("feature requests are not available")
             return await self.feature_hook(channel or {}, args)
+        if name == "follow_feature":
+            if self.follow_hook is None:
+                raise T.ToolError("following feature requests is not available")
+            return await self.follow_hook(channel or {}, args)
         if name == "callsign_lookup":
             return await self.callsigns.lookup(str(args.get("callsign") or ""))
         if name in T.MESH_TOOLS:
