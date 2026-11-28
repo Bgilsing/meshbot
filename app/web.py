@@ -445,6 +445,18 @@ async def feature_delete(request):
     return J({"ok": True})
 
 
+@routes.get("/api/profiles")
+async def profiles(request):
+    return J(request.app[BOT].profiles.all())
+
+
+@routes.delete("/api/profiles/{name}")
+async def profile_delete(request):
+    if not request.app[BOT].profiles.clear(request.match_info["name"]):
+        return J({"error": "no such profile"}, 404)
+    return J({"ok": True})
+
+
 @routes.post("/api/rename_companion")
 async def rename(request):
     bot = request.app[BOT]

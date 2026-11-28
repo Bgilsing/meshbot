@@ -387,6 +387,21 @@ DEFS["send_advert"] = {
                    "asks for an advert. Rate-limited.",
     "parameters": {"type": "object", "properties": {}}}
 
+DEFS["my_profile"] = {
+    "description": "Show, save or forget what the user asked you to remember about them: their location (city, "
+                   "'City, ST' or ZIP code), preferred units, and a short line about themselves. Direct messages "
+                   "only.",
+    "parameters": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["show", "set", "clear"],
+                   "description": "show = read it back, set = save the fields given, clear = forget everything"},
+        "location": {"type": "string", "description": "For set: city, 'City, ST' or ZIP. Empty = unchanged, "
+                                                      "'none' = forget it"},
+        "units": {"type": "string", "description": "For set: imperial or metric. Empty = unchanged, 'none' = "
+                                                   "forget it"},
+        "about": {"type": "string", "description": "For set: a short line about them, e.g. 'ham since 2010, runs "
+                                                   "a solar repeater'. Empty = unchanged, 'none' = forget it"}},
+        "required": ["action", "location", "units", "about"]}}
+
 MESH_TOOLS = ("mesh_node", "mesh_nodes", "mesh_overview", "mesh_hops", "repeater_status", "repeater_neighbors")
 
 
@@ -404,6 +419,8 @@ def enabled_tools(channel: dict) -> list[str]:
         names.append("send_advert")
     if channel.get("feature_requests"):
         names.append("request_feature")
+    if channel.get("profiles"):
+        names.append("my_profile")
     return names
 
 
@@ -419,6 +436,8 @@ def summarize_args(name: str, args: dict) -> str:
         if args.get("live"):
             bits.append("live")
         return " ".join(bits)[:200]
+    if name == "my_profile":
+        return " ".join(str(args.get(k) or "") for k in ("action", "location", "units", "about")).strip()[:200]
     return str(args.get("query") or args.get("url") or args.get("location") or args.get("callsign")
                or args.get("summary") or "")[:200]
 
