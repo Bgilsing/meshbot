@@ -15,13 +15,16 @@ import secrets as pysecrets
 from pathlib import Path
 from urllib.parse import quote
 
+import httpx
 import segno
 from aiohttp import web
 
-from . import schema
+from . import geo, schema
 from . import tools as T
 from .config import DATA, atomic_write, prompt_slug
 from .features import issue_url
+from .profiles import clean
+from .resources import LIMITS as RES_LIMITS
 
 log = logging.getLogger("meshbot.web")
 
@@ -470,6 +473,53 @@ async def profiles(request):
 async def profile_delete(request):
     if not request.app[BOT].profiles.clear(request.match_info["name"]):
         return J({"error": "no such profile"}, 404)
+    return J({"ok": True})
+
+
+async def _geocode_place(body: dict) -> dict:
+    """body with lat/lon filled from its 'place' (geo.locate); ValueError when the place can't be found."""
+    place = clean(body.get("place"), RES_LIMITS["place"])
+    if not place:
+        raise ValueError("a resource needs a place (ZIP or 'City, ST')")
+    try:
+        async with httpx.AsyncClient() as client:
+            lat, lon, _ = await geo.locate(client, place)
+    except T.ToolError as e:
+        raise ValueError(f"couldn't geocode {place!r}: {e}")
+    except httpx.HTTPError as e:
+        raise ValueError(f"geocoding failed: {e}")
+    return {**body, "place": place, "lat": lat, "lon": lon}
+
+
+@routes.get("/api/resources")
+async def resources(request):
+    return J(request.app[BOT].resources.all())
+
+
+@routes.post("/api/resources")
+async def resource_add(request):
+    body = await _geocode_place(await request.json())
+    keys = ("kind", "name", "place", "lat", "lon", "radius_mi", "text")
+    return J(request.app[BOT].resources.add(**{k: body.get(k) for k in keys}))
+
+
+@routes.patch("/api/resources/{rid}")
+async def resource_update(request):
+    body = await request.json()
+    if "place" in body:
+        body = await _geocode_place(body)
+    try:
+        return J(request.app[BOT].resources.update(int(request.match_info["rid"]), body))
+    except KeyError as e:
+        return J({"error": str(e).strip("'\"")}, 404)
+
+
+@routes.delete("/api/resources/{rid}")
+async def resource_delete(request):
+    try:
+        request.app[BOT].resources.delete(int(request.match_info["rid"]))
+    except KeyError as e:
+        return J({"error": str(e).strip("'\"")}, 404)
     return J({"ok": True})
 
 

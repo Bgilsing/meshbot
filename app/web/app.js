@@ -360,6 +360,50 @@ TABS.profiles = async main => {
       : h("div", { class: "muted", style: "margin-top:8px" }, "Nobody has saved a profile yet.")));
 };
 
+// ----- Resources -----
+const RESOURCE_KINDS = ["ares", "skywarn", "net", "club", "emcomm", "other"];
+TABS.resources = async main => {
+  const items = await api("GET", "/api/resources");
+  const editing = items.find(r => r.id === state.resEdit) || null;
+  const kind = h("select", {}, ...RESOURCE_KINDS.map(k => h("option", { value: k }, k)));
+  kind.value = editing ? editing.kind : "ares";
+  const name = h("input", { value: editing?.name || "", maxlength: 60, placeholder: "e.g. County ARES" });
+  const place = h("input", { value: editing?.place || "", maxlength: 60, placeholder: "ZIP or 'City, ST' (center of the area)" });
+  const radius = h("input", { type: "number", min: 1, max: 500, step: "any", value: editing?.radius_mi ?? 25 });
+  const text = h("textarea", { style: "min-height:50px", maxlength: 200, placeholder: "e.g. Net Mon 8pm 146.940- PL 100" });
+  text.value = editing?.text || "";
+  const done = msg => { state.resEdit = null; toast(msg); showTab("resources"); };
+  const submit = async e => {
+    const body = { kind: kind.value, name: name.value, place: place.value, radius_mi: Number(radius.value), text: text.value };
+    e.target.disabled = true;
+    try {
+      if (editing) { await api("PATCH", `/api/resources/${editing.id}`, body); done("Saved"); }
+      else { await api("POST", "/api/resources", body); done("Added"); }
+    } finally { e.target.disabled = false; }
+  };
+  const del = async r => {
+    if (!confirm(`Delete ${r.name}?`)) return;
+    await api("DELETE", `/api/resources/${r.id}`); done("Deleted");
+  };
+  main.append(h("div", { class: "card" },
+    h("h2", {}, h("span", {}, "Local resources"), h("span", { class: "muted small" }, `${items.length} saved`)),
+    h("div", { class: "muted small" }, "ARES groups, SkyWarn, nets, clubs and other local emergency or ham info. The bot answers these with \"hamtools resources\" for anyone asking about a place inside an entry's area (its place plus the radius). It always adds the nearest NOAA Weather Radio transmitters, and if there's no ARES/SkyWarn entry for the area it searches the web and says so. Stored in data/resources.json."),
+    items.length ? h("table", { style: "margin-top:8px" },
+      h("tr", {}, h("th", {}, "Kind"), h("th", {}, "Name"), h("th", {}, "Place"), h("th", {}, "Radius"), h("th", {}, "Text"), h("th", {}, "")),
+      ...items.map(r => h("tr", {}, h("td", {}, h("span", { class: "badge silent" }, r.kind)), h("td", {}, h("b", {}, r.name)),
+        h("td", {}, r.place || ""), h("td", {}, `${r.radius_mi} mi`), h("td", { class: "small" }, r.text || ""),
+        h("td", {}, h("span", { class: "row" },
+          h("button", { onclick: () => { state.resEdit = r.id; showTab("resources"); } }, "Edit"),
+          h("button", { onclick: () => del(r) }, "Delete"))))))
+      : h("div", { class: "muted", style: "margin-top:8px" }, "No resources yet.")),
+    h("div", { class: "card" }, h("h2", {}, editing ? `Edit #${editing.id} ${editing.name}` : "Add a resource"),
+      h("div", { class: "grid2" }, h("label", {}, "Kind"), kind, h("label", {}, "Name"), name, h("label", {}, "Place"), place,
+        h("label", {}, "Radius (mi)"), radius, h("label", {}, "Text"), text),
+      h("div", { class: "row end", style: "margin-top:8px" },
+        editing ? h("button", { onclick: () => { state.resEdit = null; showTab("resources"); } }, "Cancel") : "",
+        h("button", { class: "primary", onclick: submit }, editing ? "Save" : "Add"))));
+};
+
 // ----- Live -----
 TABS.live = async main => {
   await loadSettings();
