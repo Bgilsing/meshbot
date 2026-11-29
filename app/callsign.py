@@ -22,7 +22,7 @@ CALLOOK_URL = "https://callook.info/{call}/json"
 NS = {"q": "http://xmldata.qrz.com"}
 CALL_RE = re.compile(r"^(?:[A-Z0-9]{1,4}/)?([A-Z0-9]{1,3}[0-9][A-Z0-9]{0,4})(?:/[A-Z0-9]{1,4})?$")
 CACHE_S = 86400
-# A callsign written inside a node name: letters-only suffix, typed in capitals ("KE9XYZ-SW99" -> KE9XYZ).
+# A callsign written inside a node name: letters-only suffix, typed in capitals ("N0CALL-SW99" -> N0CALL).
 _IN_NAME = re.compile(r"(?:[A-Z]{1,2}|[0-9][A-Z]|[A-Z][0-9])[0-9][A-Z]{1,4}")
 
 
