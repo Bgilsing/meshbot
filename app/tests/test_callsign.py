@@ -127,5 +127,5 @@ def test_tool_switch_and_rules():
     assert "callsign_lookup" in T.enabled_tools({"callsign_lookup": True})
     assert "callsign_lookup" not in T.enabled_tools({"callsign_lookup": False})
     r = tool_rules({"callsign_lookup": True}, 4)
-    assert "first name, last initial and city/state" in r and "lead with their nodes" in r
+    assert "first name, last initial and city/state" in r and "also returns the licensee record" in r
     assert T.summarize_args("callsign_lookup", {"callsign": "W1AW"}) == "W1AW"

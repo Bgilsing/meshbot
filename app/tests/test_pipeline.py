@@ -214,3 +214,11 @@ def test_message_during_thinking_supersedes(tmp_path, monkeypatch):
     run(go())
     assert [t for _, t in bot.mesh.sent] == ["re actually second?"]
     assert [d["outcome"] for d in decisions(tmp_path)] == ["superseded", "sent"]
+
+
+def test_addressed_elsewhere():
+    from app.main import addressed_elsewhere
+    assert addressed_elsewhere("@[Al 🧑‍💻] ill take a look at search.", "MeshBot") == "Al 🧑‍💻"
+    assert addressed_elsewhere("@[MeshBot] can you hear me?", "MeshBot") == ""
+    assert addressed_elsewhere("@[Al] ask meshbot for the weather", "MeshBot") == ""
+    assert addressed_elsewhere("what's the weather?", "MeshBot") == ""

@@ -156,3 +156,51 @@ def test_channel_overrides_and_none(tmp_path):
     assert b.model_chain(cfg.channels()[0]) == ["cloud"]
     decide(b, cfg)
     assert calls[0][1] == 60                                  # no fallback: full timeout for the primary
+
+
+def test_search_recovers_from_stale_server_id(tmp_path):
+    """After a LiteLLM restart the cached MCP server id is gone ('Tool ... not found'): look it up again and retry."""
+    p = tmp_path / "config.yaml"
+    p.write_text(yaml.safe_dump(CFG))
+    cfg = Config(p, data_dir=tmp_path / "data")
+    lists = []
+
+    def handler(req):
+        body = json.loads(req.content) if req.content else {}
+        if req.url.path.endswith("/mcp-rest/tools/list"):
+            lists.append(1)
+            return httpx.Response(200, json={"tools": [{"name": "brave_web_search", "mcp_info": {"server_id": "NEW"}}]})
+        if body["server_id"] != "NEW":
+            return httpx.Response(500, json={"detail": {"message": "Tool brave_web_search not found"}})
+        item = {"title": "t", "description": "found it", "url": "http://x"}
+        return httpx.Response(200, json={"content": [{"type": "text", "text": json.dumps(item)}]})
+    b = Brain(cfg)
+    b.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    b._server_ids = {"brave_web_search": "OLD"}
+    text, n = asyncio.run(b.search("colts"))
+    assert n == 1 and "found it" in text and len(lists) == 1
+
+
+def test_who_is_adds_licensee_when_name_has_callsign(tmp_path):
+    p = tmp_path / "config.yaml"
+    p.write_text(yaml.safe_dump(CFG))
+    cfg = Config(p, data_dir=tmp_path / "data")
+    b = Brain(cfg)
+    looked = []
+
+    class Mesh:
+        async def run(self, name, args, channel):
+            return {"n0call": "N0CALL Al X1: companion, heard 2m ago, 3mi N", "bob": "Bob T1000: companion"}[
+                args["name"].lower()], {}
+
+    async def lookup(call):
+        looked.append(call)
+        return f"{call}: Al B., Springfield, IL.", {"found": True}
+    b.meshtools, b.callsigns.lookup = Mesh(), lookup
+    on = {"callsign_lookup": True}
+    text, meta = asyncio.run(b.run_tool("mesh_node", {"name": "n0call"}, on))
+    assert "Licensee (callsign lookup): N0CALL: Al B., Springfield, IL." in text and meta["licensee"] is True
+    text, _ = asyncio.run(b.run_tool("mesh_node", {"name": "bob"}, on))  # no callsign: no lookup
+    assert "Licensee" not in text
+    text, _ = asyncio.run(b.run_tool("mesh_node", {"name": "n0call"}, {"callsign_lookup": False}))
+    assert "Licensee" not in text and looked == ["N0CALL"]

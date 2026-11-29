@@ -54,6 +54,14 @@ def more_request(text: str, bot_name: str) -> int | None:
     return int(m.group(1)) if m.group(1) else 0
 
 
+def addressed_elsewhere(text: str, bot_name: str) -> str:
+    """The @[Name] mentions in a channel message when they're all other people and the bot isn't named; else ''."""
+    names = re.findall(r"@\[([^\]]+)\]", text or "")
+    if not names or bot_name.lower() in (text or "").lower():
+        return ""
+    return ", ".join(names)
+
+
 def help_request(text: str, bot_name: str) -> bool:
     """True when the message only asks what the bot can do: "help", "@Bot commands", "Bot: ?", "what can you do"."""
     t = re.sub(r"^@?\[?" + re.escape(bot_name.lower()) + r"\]?[\s:,]*", "", (text or "").strip().lower())
@@ -191,9 +199,13 @@ class Bot:
                 return
             trigger = msgs[-1]
             ch = {**ch, **self.profile_ctx(ch, trigger.sender)}
-            d = await self.brain.decide(load_prompt(name, self.cfg.prompts_dir),
-                                        {**ch, "_sender": trigger.sender, "_asked": trigger.text}, msgs)
-            self._track_llm(d)
+            others = "" if ch.get("dm") else addressed_elsewhere(trigger.text, self.cfg.bot_name)
+            if others:  # "@[Someone] ..." is for them, not us: no model call
+                d = Decision(respond=False, reason=f"addressed to @{others}, not me (no model call)")
+            else:
+                d = await self.brain.decide(load_prompt(name, self.cfg.prompts_dir),
+                                            {**ch, "_sender": trigger.sender, "_asked": trigger.text}, msgs)
+                self._track_llm(d)
             rec = {"time": datetime.now().astimezone().isoformat(timespec="seconds"), "channel": name,
                    "mode": ch.get("mode"), "eagerness": ch.get("eagerness"),
                    "model": d.model, "fallback": d.fallback, "attempts": d.attempts,

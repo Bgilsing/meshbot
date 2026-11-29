@@ -23,8 +23,11 @@ from .profiles import describe
 log = logging.getLogger("meshbot.brain")
 
 EAGERNESS = {
-    "low": "Be reserved. Reply only when you are addressed by name or asked a clear direct question nobody answered.",
-    "normal": "Reply when there is a genuine question or request you can help with; stay out of social chatter.",
+    "low": "Be reserved. Reply only when the newest message asks you something by name, or is a clear question or "
+           "request for information that nobody answered. Comments about you, announcements, thanks, and remarks to "
+           "other people get no reply, even from the owner. When in doubt, stay quiet.",
+    "normal": "Reply when there is a genuine question or request you can help with; stay out of social chatter, "
+              "announcements and remarks to other people. When unsure, stay quiet.",
     "high": "Be helpful and forthcoming. Reply to most questions and requests, but still skip pure chit-chat.",
 }
 
@@ -100,8 +103,9 @@ def tool_rules(channel: dict, max_calls: int) -> str:
     if "callsign_lookup" in names:
         out.append("- callsign_lookup returns a licensee's first name, last initial and city/state. Use it when "
                    "someone asks for the person behind a callsign (their name, where they're from) or whether a call "
-                   "is valid. For a plain 'who is X' about a mesh user, lead with their nodes (mesh tools, if offered) "
-                   "and only add the licensee details when asked. Many node names contain the owner's callsign.")
+                   "is valid. For 'who is X' about a mesh user, use mesh_node: when the name holds a callsign it also returns "
+                   "the licensee record; give both in parts (first 3 packets): the licensee (name, city) and their "
+                   "nodes. Many node names contain the owner's callsign.")
     if "hamtools" in names:
         out.append("- HF, band, propagation, solar flux, sunspot, K/A index or 'conditions' questions: call hamtools "
                    "with topic=hf (not web_search). parts: the 'Best now' bands and the key indices in plain words; "
@@ -478,7 +482,10 @@ class Brain:
         if name in T.MESH_TOOLS:
             if self.meshtools is None:
                 raise T.ToolError("mesh tools are not available")
-            return await self.meshtools.run(name, args, channel)
+            text, meta = await self.meshtools.run(name, args, channel)
+            if name == "mesh_node" and (channel or {}).get("callsign_lookup"):
+                text, meta = await self.with_licensee(str(args.get("query") or args.get("name") or ""), text, meta)
+            return text, meta
         if name == "web_search":
             q = str(args.get("query", "")).strip()
             if not q:
@@ -508,6 +515,23 @@ class Brain:
                                     ctx={"channel": channel or {}, "cfg": self.cfg})
         raise T.ToolError(f"unknown tool {name}")
 
+    async def with_licensee(self, query: str, text: str, meta: dict) -> tuple[str, dict]:
+        """A 'who is' answer about a node whose name holds a callsign also gets the licensee record, so the
+        model can say whose station it is up front. The callsign comes from the query, else from the node found."""
+        call = callsign_in(query.upper()) or callsign_in(text.split("\n", 1)[0])  # first line = the node found
+        if not call:
+            return text, meta
+        try:
+            lic, lmeta = await self.callsigns.lookup(call)
+        except Exception as e:  # a bad token or a lookup outage must not cost the mesh answer
+            log.info("licensee lookup for %s skipped: %s", call, e)
+            return text, meta
+        if not lmeta.get("found"):
+            return text, meta
+        log.info("tool callsign_lookup(%r) added to mesh_node", call)
+        return (f"{text}\nLicensee (callsign lookup): {lic} Put this licensee line in parts, near the start "
+                "(in the first 3 packets), alongside the mesh data."), {**meta, "licensee": lmeta.get("found")}
+
     async def search(self, query: str) -> tuple[str, int]:
         """Run the configured MCP search tool through LiteLLM. Returns (compact text for the model, result count)."""
         tools = self.cfg.section("tools")
@@ -516,12 +540,18 @@ class Brain:
         if tools["search_country"]:
             args["country"] = str(tools["search_country"]).upper()
         headers = {"Authorization": f"Bearer {key}"} if key else {}
-        sid = await self._server_id(tools["search_tool"], headers)
-        r = await self.client.post(self._proxy_base() + "/mcp-rest/tools/call", headers=headers,
-                                   json={"name": tools["search_tool"], "arguments": args, "server_id": sid}, timeout=30)
-        if r.status_code >= 400:
-            self.__dict__.get("_server_ids", {}).pop(tools["search_tool"], None)  # server may have been re-created
-            raise RuntimeError(f"LiteLLM search HTTP {r.status_code}: {r.text[:200]}")
+        for attempt in (1, 2):
+            sid = await self._server_id(tools["search_tool"], headers)
+            r = await self.client.post(self._proxy_base() + "/mcp-rest/tools/call", headers=headers,
+                                       json={"name": tools["search_tool"], "arguments": args, "server_id": sid},
+                                       timeout=30)
+            if r.status_code < 400:
+                break
+            # A LiteLLM restart re-creates its MCP servers with new ids ("Tool ... not found"): look it up again, retry.
+            self.__dict__.get("_server_ids", {}).pop(tools["search_tool"], None)
+            if attempt == 2 or r.status_code in (401, 403):
+                raise RuntimeError(f"LiteLLM search HTTP {r.status_code}: {r.text[:200]}")
+            log.info("search failed (HTTP %s), refreshing the MCP server id and retrying", r.status_code)
         data = r.json()
         if data.get("isError"):
             raise RuntimeError(str(data.get("content"))[:200])
