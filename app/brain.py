@@ -106,10 +106,14 @@ def tool_rules(channel: dict, max_calls: int) -> str:
         out.append("- HF, band, propagation, solar flux, sunspot, K/A index or 'conditions' questions: call hamtools "
                    "with topic=hf (not web_search). parts: the 'Best now' bands and the key indices in plain words; "
                    "more: the full day/night band table and the remaining numbers.")
+        out.append("- Repeater questions ('what's the local repeater', ham or GMRS repeaters near X): call hamtools "
+                   "with topic=repeaters (location empty = the asker's saved location). parts: the nearest few "
+                   "(call, frequency with offset, tone, distance); more: the rest. If it says the directory isn't "
+                   "set up, use web_search instead and say the answer comes from a search.")
         if channel.get("_ham"):
             out.append(f"- The asker is a licensed ham (callsign {channel['_ham']}). When their question touches "
                        "radio, propagation, nets or repeaters, use hamtools. The first time it's relevant in this "
-                       "thread, briefly mention they can ask for 'hamtools' (HF conditions now; more coming).")
+                       "thread, briefly mention they can ask for 'hamtools' (HF conditions and nearby repeaters).")
     if "mesh_node" in names:
         radio = ("Radio queries are ON: naming a repeater in repeater_status/repeater_neighbors logs in to it "
                  "over the air, and mesh_hops live=true runs a path discovery. These use airtime, so only when "
@@ -488,7 +492,8 @@ class Brain:
             place = (str(args.get("location") or "").strip()
                      or str(profile_of(channel or {}).get("location") or "").strip()
                      or str(tcfg["weather_location"] or "").strip())
-            return await H.hamtools(self.client, str(args.get("topic") or ""), place, ctx={"channel": channel or {}})
+            return await H.hamtools(self.client, str(args.get("topic") or ""), place,
+                                    ctx={"channel": channel or {}, "cfg": self.cfg})
         raise T.ToolError(f"unknown tool {name}")
 
     async def search(self, query: str) -> tuple[str, int]:

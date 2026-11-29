@@ -32,7 +32,8 @@ LoRa radio <-> openHop repeater --(companion protocol, TCP 127.0.0.1:5070)--> me
   - web search (via a LiteLLM MCP server such as Brave) plus reading pages
   - weather (Open-Meteo, plus US NWS alerts)
   - amateur callsign lookup: first name, last initial and city/state only (QRZ, or free US FCC data)
-  - ham radio tools (`hamtools`): HF band and propagation conditions (HamQSL + NOAA SWPC), more topics coming
+  - ham radio tools (`hamtools`): HF band and propagation conditions (HamQSL + NOAA SWPC) and nearby
+    ham/GMRS repeaters (RepeaterBook), more topics coming
   - mesh data: nodes, last heard, hops, neighbors and network activity, from
     [CoreScope](https://github.com/kpa-clawbot/corescope) and openHop
   - radio queries: guest login to a repeater for its neighbors or status, and live path discovery
@@ -221,7 +222,32 @@ a timeout to every message. "Test models" on the Dashboard ends a hold early.
   - Results are cached for 30 minutes (5 minutes when a source failed), so busy channels don't hammer the sources.
   - Senders with a callsign in their node name are treated as hams: when radio comes up, the model uses hamtools
     and mentions once per thread that they can ask for it. Others don't hear about it unprompted.
-  - More topics (e.g. nearby repeaters, ham resources) will join the same tool.
+  - `repeaters`: amateur and GMRS repeaters near a ZIP or place (empty = the asker's saved location, then
+    `weather_location`). See Repeaters below.
+  - More topics (e.g. ham resources) will join the same tool.
+- **Repeaters** (`hamtools` topic `repeaters`), from the [RepeaterBook](https://www.repeaterbook.com) export API:
+  - **Token:** RepeaterBook's API needs an approved token. Read their API page
+    (https://www.repeaterbook.com/wiki/doku.php?id=api), request access at
+    https://www.repeaterbook.com/api/token_request.php (non-commercial use may be approved at no cost), then create
+    the token under your account's API apps (https://www.repeaterbook.com/user/api_apps.php). It needs the
+    `api.export` (North America) scope.
+  - **Where it goes:** paste it in Settings > Secrets > RepeaterBook API token. It's stored in `data/secrets.json`
+    and never sent back to the browser.
+  - **Contact:** RepeaterBook requires a User-Agent with contact info. Set Settings > Ham radio tools > RepeaterBook
+    contact to your email (or a URL that reaches you). Without the token and the contact, the tool says the
+    directory isn't set up and the model answers from a web search instead, saying so.
+  - **Range:** `hamtools.repeater_radius_mi` (default 25, 5-150) and `hamtools.repeater_max` (default 30, 5-60).
+    The place is geocoded and its US state is fetched (amateur plus GMRS); only on-air entries within the radius
+    are kept. Repeaters across a state line aren't included yet. Outside the US the tool points the model to web
+    search.
+  - **Output:** a header with counts per band, then one line per repeater, e.g.
+    `N0CALL 146.940- PL100.0 Springfield 3mi NE (FM)`: output frequency, offset direction, tone (or "no tone"),
+    nearest city, distance and direction, modes (FM/DMR/D-Star/Fusion; "GMRS" for GMRS). The nearest few 2 m,
+    70 cm and GMRS repeaters come first (for the reply), then the rest (for "more").
+  - **Caching:** each state's list is kept in memory for 24 hours (two requests per state per day), so busy channels
+    don't hit RepeaterBook's unpublished rate limits. Errors (bad token, rate limit) come back as a short message.
+  - **Attribution:** repeater data courtesy of RepeaterBook.com; the tool's header line says so, as their data-use
+    terms ask.
 - **Mesh data** (`app/meshdata.py`): `mesh_node`, `mesh_nodes`, `mesh_overview`, `mesh_hops`, `repeater_status`,
   `repeater_neighbors`.
   - Sources: CoreScope's REST API (channel message text is never read), the companion's route and advert-path

@@ -10,11 +10,12 @@ import time
 from . import tools as T
 
 CACHE_S = 86400
-_cache: dict[str, tuple[float, tuple[float, float, str]]] = {}
+_cache: dict[str, tuple[float, dict]] = {}
 
 
-async def locate(client, place: str) -> tuple[float, float, str]:
-    """(lat, lon, label) for a ZIP, 'City, ST' or place name. Raises ToolError when it can't be found."""
+async def place_info(client, place: str) -> dict:
+    """{'lat', 'lon', 'label', 'admin1', 'country_code'} for a ZIP, 'City, ST' or place name (cached a day).
+    Raises ToolError when it can't be found."""
     key = " ".join(str(place or "").lower().split())
     if not key:
         raise T.ToolError("no location given")
@@ -23,9 +24,16 @@ async def locate(client, place: str) -> tuple[float, float, str]:
         return hit[1]
     g = await T.geocode(client, place)
     label = ", ".join(x for x in (g.get("name"), g.get("admin1")) if x)
-    out = (float(g["latitude"]), float(g["longitude"]), label or place)
+    out = {"lat": float(g["latitude"]), "lon": float(g["longitude"]), "label": label or place,
+           "admin1": str(g.get("admin1") or ""), "country_code": str(g.get("country_code") or "").upper()}
     _cache[key] = (time.time(), out)
     return out
+
+
+async def locate(client, place: str) -> tuple[float, float, str]:
+    """(lat, lon, label) for a ZIP, 'City, ST' or place name. Raises ToolError when it can't be found."""
+    p = await place_info(client, place)
+    return p["lat"], p["lon"], p["label"]
 
 
 def distance_mi(a: tuple[float, float], b: tuple[float, float]) -> float:

@@ -132,6 +132,7 @@ def settings_payload(cfg) -> dict:
                         "openhop_api_key": bool(cfg.secrets.get("openhop_api_key")),
                         "openhop_api_key_env": bool(os.environ.get("OPENHOP_API_KEY")),
                         "qrz": bool(cfg.secrets.get("qrz_username") and cfg.secrets.get("qrz_password")),
+                        "repeaterbook_token": bool(cfg.secrets.get("repeaterbook_token")),
                         "guest_passwords": [l.partition("=")[0].strip() for l in
                                             (cfg.secrets.get("guest_passwords") or "").splitlines() if l.strip()],
                         "web_password": bool(cfg.secrets.get("web_password_hash"))},
@@ -223,6 +224,9 @@ async def post_secrets(request):
             cfg.secrets.set(k, (body[k] or "").strip() or None)
             request.app[BOT].brain.callsigns._key = None  # new login: drop the old QRZ session
             log.info("%s %s from web", k, "updated" if body[k] else "cleared")
+    if "repeaterbook_token" in body:
+        cfg.secrets.set("repeaterbook_token", (body["repeaterbook_token"] or "").strip() or None)
+        log.info("RepeaterBook token %s from web", "updated" if body["repeaterbook_token"] else "cleared")
     if "guest_passwords" in body:
         text = "\n".join(l.strip() for l in str(body["guest_passwords"] or "").splitlines() if l.strip())
         bad = [l for l in text.splitlines() if "=" not in l]
