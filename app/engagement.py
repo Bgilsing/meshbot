@@ -21,20 +21,27 @@ FIRST_CONTACT = "Say 'help' to see what I can do."
 #   callsign: the sender's name holds a callsign         no_profile: the sender has no saved profile
 # needs_tool: a tool name (or the "help" command) that must be on in this conversation; with dm_tool, it must be on
 # for direct messages instead (the tip sends people to a DM). Unknown tools simply never match.
+# said: skip the tip when the question or the reply already mentions any of these (lower case), and a tip is
+# always skipped when its needs_tool was used for this reply: no point advertising what they just got.
 TIPS = [
     {"id": "profile", "when": {"after": ["weather"], "no_profile": True}, "needs_tool": "my_profile",
-     "dm_tool": True, "text": "Tip: DM me your ZIP and I'll remember it."},
-    {"id": "follow", "when": {"after": ["request_feature"]}, "needs_tool": "follow_feature",
+     "dm_tool": True, "said": ["remember", "profile"], "text": "Tip: DM me your ZIP and I'll remember it."},
+    {"id": "follow", "when": {"after": ["request_feature"]}, "needs_tool": "follow_feature", "said": ["follow"],
      "text": "Tip: say 'follow #N' for DM updates on a request."},
-    {"id": "hamtools", "when": {"callsign": True}, "needs_tool": "hamtools",
+    {"id": "hamtools", "when": {"callsign": True}, "needs_tool": "hamtools", "said": ["hamtools"],
      "text": "Tip: hams can ask me for hamtools (HF conditions)."},
-    {"id": "help", "when": {}, "needs_tool": "help", "text": "Tip: say 'help' to see everything I can do."},
+    {"id": "help", "when": {}, "needs_tool": "help", "said": ["help"], "text": "Tip: say 'help' to see everything I can do."},
 ]
 
 
 def tip_matches(tip: dict, ctx: dict) -> bool:
-    """ctx: used (set of tool names), dm, callsign, has_profile, tools and dm_tools (sets of enabled names)."""
+    """ctx: used (set of tool names), dm, callsign, has_profile, tools and dm_tools (sets of enabled names), and
+    text (the question and the reply, lower case)."""
     w = tip.get("when") or {}
+    if tip.get("needs_tool") and tip["needs_tool"] in (ctx.get("used") or ()):
+        return False
+    if any(word in (ctx.get("text") or "") for word in tip.get("said") or ()):
+        return False
     if w.get("after") and not set(w["after"]) & set(ctx.get("used") or ()):
         return False
     if "dm" in w and bool(ctx.get("dm")) != bool(w["dm"]):

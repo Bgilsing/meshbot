@@ -222,3 +222,37 @@ def test_token_never_returned_by_settings(tmp_path, monkeypatch):
         r = await c.post("/api/settings", headers=auth(), json={"values": {"hamtools.repeater_radius_mi": 500}})
         assert r.status == 400
     with_client(tmp_path, monkeypatch, fn)
+
+
+def test_fresh_skips_the_cache():
+    calls = []
+    ask(serve(calls))
+    ask(serve(calls))
+    assert len(calls) == 2  # cached: one state fetch (ham + gmrs)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(serve(calls))) as c:
+            return await H.hamtools(c, "repeaters", "62701", {"cfg": Cfg(), "fresh": True})
+    asyncio.run(go())
+    assert len(calls) == 4
+
+
+def test_web_test_button(tmp_path, monkeypatch):
+    from .test_web import auth, with_client
+    seen = {}
+
+    async def fake_repeaters(client, place, ctx):
+        seen.update(place=place, fresh=ctx.get("fresh"))
+        if place == "nowhere":
+            raise T.ToolError("RepeaterBook error: token rejected")
+        return "3 repeaters within 25 mi of Springfield, Illinois.\nN0AAA 146.940- PL100.0\nN0BBB x", {"count": 3}
+    monkeypatch.setattr(H, "repeaters", fake_repeaters)
+
+    async def fn(c, bot):
+        assert (await c.post("/api/test_repeaterbook", json={})).status == 401
+        r = await (await c.post("/api/test_repeaterbook", headers=auth(), json={"place": "62701"})).json()
+        assert r["ok"] and r["count"] == 3 and r["text"].startswith("3 repeaters") and r["sample"][0].startswith("N0AAA")
+        assert seen == {"place": "62701", "fresh": True}
+        r = await (await c.post("/api/test_repeaterbook", headers=auth(), json={"place": "nowhere"})).json()
+        assert not r["ok"] and "token rejected" in r["error"]
+    with_client(tmp_path, monkeypatch, fn)

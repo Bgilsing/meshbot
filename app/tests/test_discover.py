@@ -270,3 +270,24 @@ def test_public_page_lists_capabilities_without_leaks(tmp_path, monkeypatch):
             for leak in ("Alice", "Carol", "knots", "Family", "pier", "#testbot", "#secretchan", "#quiet"):
                 assert leak not in page, leak
     asyncio.run(go())
+
+
+def test_tip_never_advertises_what_was_just_covered(tmp_path, monkeypatch):
+    def mk(d):
+        d.mkdir()
+        return d
+    switch = with_hamtools(monkeypatch)
+    switch["on"] = True
+    ham_tip = next(t["text"] for t in TIPS if t["id"] == "hamtools")
+    # the reply already talks about hamtools (the model answered without calling the tool)
+    bot = make_bot(tmp_path, monkeypatch, reply("hamtools menu: hf, repeaters, resources."), cfg({"help_command": False}))
+    assert ham_tip[:-1] not in send(bot, msg("what can hams do?", sender=HAM))[-1]
+    # the question mentions it
+    bot = make_bot(mk(tmp_path / "b"), monkeypatch, reply("Sure."), cfg({"help_command": False}))
+    assert ham_tip[:-1] not in send(bot, msg("Hamtools", sender=HAM))[-1]
+    # the tool itself was used for this reply
+    bot = make_bot(mk(tmp_path / "c"), monkeypatch, reply("Best now: 20m.", tools=["hamtools"]), cfg({"help_command": False}))
+    assert ham_tip[:-1] not in send(bot, msg("bands?", sender=HAM))[-1]
+    # unrelated question: the tip still shows
+    bot = make_bot(mk(tmp_path / "d"), monkeypatch, reply("Ok."), cfg({"help_command": False}))
+    assert ham_tip[:-1] in send(bot, msg("hi", sender=HAM))[-1]

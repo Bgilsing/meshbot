@@ -780,6 +780,7 @@ TABS.settings = async main => {
   const qrzUser = h("input", { type: "text", placeholder: sec.qrz ? "(set) username" : "QRZ username", autocomplete: "off", style: "width:160px" });
   const qrzPass = h("input", { type: "password", placeholder: "QRZ password", autocomplete: "off", style: "width:160px" });
   const rbToken = h("input", { type: "password", placeholder: sec.repeaterbook_token ? "(set; type to replace)" : "app_...", autocomplete: "off", style: "width:320px" });
+  const rbContact = h("input", { type: "text", value: vals["hamtools.repeaterbook_contact"] || "", placeholder: "contact email", autocomplete: "off", style: "width:220px" });
   const guestPw = h("textarea", { placeholder: "IN.ALL.Example.Rptr=hello", autocomplete: "off", style: "min-height:60px;width:420px" });
   const pwCur = h("input", { type: "password", placeholder: "current password", autocomplete: "current-password" });
   const pwNew = h("input", { type: "password", placeholder: "new password (8+ chars)", autocomplete: "new-password" });
@@ -811,11 +812,20 @@ TABS.settings = async main => {
         h("button", { onclick: async () => { const c = prompt("Callsign to test:", "W1AW"); if (!c) return;
           const r = await api("POST", "/api/test_callsign", { callsign: c }); r.ok ? toast(`${r.text} (${r.source || "no record"})`) : toast(r.error, true); } }, "Test lookup"))),
     h("label", { class: "field" }, h("div", {}, "RepeaterBook API token", h("div", { class: "help" },
-        "For 'hamtools repeaters' (request one at repeaterbook.com; see the README). Also set your contact in Ham radio tools below. Without it, repeater questions use web search. ",
-        sec.repeaterbook_token ? "Set." : "Not set.")),
-      h("div", { class: "row" }, rbToken,
-        h("button", { class: "primary", onclick: async () => { if (!rbToken.value) return;
-          state.settings = await api("POST", "/api/secrets", { repeaterbook_token: rbToken.value }); toast("RepeaterBook token saved"); showTab("settings"); } }, "Save"),
+        "For 'hamtools repeaters' (request one at repeaterbook.com; see the README). RepeaterBook also requires a contact email, sent with every request. Without both, repeater questions use web search. Token: ",
+        sec.repeaterbook_token ? "set. " : "not set. ", "Contact: ", vals["hamtools.repeaterbook_contact"] ? "set." : "not set.")),
+      h("div", { class: "row" }, rbToken, rbContact,
+        h("button", { class: "primary", onclick: async () => {
+          const contact = rbContact.value.trim();
+          if (!rbToken.value && contact === (vals["hamtools.repeaterbook_contact"] || "")) return toast("Nothing changed");
+          if (rbToken.value) state.settings = await api("POST", "/api/secrets", { repeaterbook_token: rbToken.value });
+          if (contact !== (vals["hamtools.repeaterbook_contact"] || "")) await api("POST", "/api/settings", { values: { "hamtools.repeaterbook_contact": contact } });
+          state.settings = null; toast("RepeaterBook settings saved"); showTab("settings"); } }, "Save"),
+        h("button", { onclick: async (ev) => { const p = prompt("ZIP or town to test (blank = the default weather location):", ""); if (p === null) return;
+          ev.target.disabled = true; ev.target.textContent = "Testing...";
+          try { const r = await api("POST", "/api/test_repeaterbook", { place: p });
+            r.ok ? toast(r.text + (r.sample && r.sample.length ? " First: " + r.sample[0] : "")) : toast(r.error, true); }
+          finally { ev.target.disabled = false; ev.target.textContent = "Test"; } } }, "Test"),
         sec.repeaterbook_token ? h("button", { class: "danger", onclick: async () => { if (!confirm("Clear the RepeaterBook token?")) return;
           state.settings = await api("POST", "/api/secrets", { repeaterbook_token: null }); showTab("settings"); } }, "Clear") : "")),
     h("label", { class: "field" }, h("div", {}, "Repeater guest passwords", h("div", { class: "help" },
@@ -830,8 +840,9 @@ TABS.settings = async main => {
       h("div", { class: "row" }, pwCur, pwNew, h("button", { onclick: async () => {
         await api("POST", "/api/password", { current: pwCur.value, new: pwNew.value });
         toast("Password changed; your browser will ask you to log in again"); setTimeout(() => location.reload(), 1500); } }, "Change")))));
+  const shownElsewhere = new Set(["hamtools.repeaterbook_contact"]);  // edited beside its token in Secrets
   for (const s of state.schema.sections) {
-    const ctrls = s.fields.map(f => { const path = (s.prefix ? s.prefix + "." : "") + f.key; return [path, f, fieldControl(f, vals[path])]; });
+    const ctrls = s.fields.filter(f => !shownElsewhere.has((s.prefix ? s.prefix + "." : "") + f.key)).map(f => { const path = (s.prefix ? s.prefix + "." : "") + f.key; return [path, f, fieldControl(f, vals[path])]; });
     main.append(h("div", { class: "card" }, h("h2", {}, s.title), s.id === "defaults" ? h("div", { class: "muted small" }, "Each channel uses these unless it overrides them on the Channels tab.") : "",
       s.help ? h("div", { class: "muted small" }, s.help) : "",
       ...ctrls.map(([, f, c]) => h("label", { class: "field" }, h("div", {}, f.label, h("div", { class: "help" }, f.help)), c.el)),

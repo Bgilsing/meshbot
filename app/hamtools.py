@@ -281,11 +281,11 @@ async def _rb_get(client, params: dict, headers: dict) -> list[dict]:
     return [x for x in (data.get("results") or []) if isinstance(x, dict)]
 
 
-async def fetch_state(client, fips: int, token: str, contact: str) -> list[dict]:
+async def fetch_state(client, fips: int, token: str, contact: str, fresh: bool = False) -> list[dict]:
     """Every on-air amateur + GMRS repeater in a US state, cached 24 h per state (failures aren't cached)."""
     key = f"US-{fips}"
     hit = _rb_cache.get(key)
-    if hit and time.time() < hit[0]:
+    if hit and time.time() < hit[0] and not fresh:
         return hit[1]
     params, headers = {"country": "United States", "state_id": fips}, rb_headers(token, contact)
     ham = await _rb_get(client, params, headers)
@@ -322,7 +322,7 @@ async def repeaters(client, location: str, ctx: dict) -> tuple[str, dict]:
         raise T.ToolError(f"the repeater directory only covers US states ({p['label']}); use web_search")
     here = (p["lat"], p["lon"])
     near = []
-    for r in await fetch_state(client, fips, token, contact):
+    for r in await fetch_state(client, fips, token, contact, bool(ctx.get("fresh"))):
         d = geo.distance_mi(here, (r["lat"], r["lon"]))
         if d <= radius:
             near.append({**r, "dist": d, "dir": bearing(here, (r["lat"], r["lon"])) if d >= 1 else ""})

@@ -275,14 +275,15 @@ class Bot:
         names = T.enabled_tools({**ch, "_follow_features": bool(self.cfg.value("features.notify_followers"))})
         return names + (["help"] if ch.get("help_command", True) else [])
 
-    def plan_tip(self, ch: dict, sender: str, out: dict, used: set) -> str:
+    def plan_tip(self, ch: dict, sender: str, out: dict, used: set, asked: str = "") -> str:
         """Add the first-contact hint or one contextual tip when due and it fits. Returns its id or ""."""
         if not self.cfg.value("tips.enabled") or not sender or out.get("pages"):
             return ""
         if (ch.get("dm") and self.cfg.value("tips.first_contact_hint") and ch.get("help_command", True)
                 and not self.engagement.met(sender)):
             return "first_contact" if self.add_tip(ch, out, E.FIRST_CONTACT) else ""
-        ctx = {"used": used, "dm": bool(ch.get("dm")), "callsign": bool(callsign_in(sender)),
+        text = " ".join([asked, *(p for b in (out.get("pages") or [out.get("parts") or []]) for p in b)]).lower()
+        ctx = {"used": used, "text": text, "dm": bool(ch.get("dm")), "callsign": bool(callsign_in(sender)),
                "has_profile": bool(self.profiles.get(sender)), "tools": set(self.tools_here(ch)),
                "dm_tools": set(self.tools_here(self.cfg.dm_profile(sender)))}
         interval = float(self.cfg.value("tips.interval_days")) * 86400
@@ -312,7 +313,8 @@ class Bot:
             return {"outcome": "superseded"}
 
         out = await self.fit_reply(ch, d.parts, d.more, trigger.sender)
-        tip = self.plan_tip(ch, trigger.sender, out, {s.get("tool") for s in d.searches if isinstance(s, dict)})
+        tip = self.plan_tip(ch, trigger.sender, out, {s.get("tool") for s in d.searches if isinstance(s, dict)},
+                            trigger.text)
         if tip:
             out["tip"] = tip
         out.pop("_last", None)

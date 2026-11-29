@@ -411,6 +411,22 @@ async def test_callsign(request):
         return J({"ok": False, "error": str(e)[:300]})
 
 
+@routes.post("/api/test_repeaterbook")
+async def test_repeaterbook(request):
+    """A live RepeaterBook lookup (skipping the cache) with the saved token and contact."""
+    from . import hamtools as H
+    bot = request.app[BOT]
+    place = str((await request.json()).get("place") or "").strip() or str(bot.cfg.value("tools.weather_location") or "")
+    try:
+        text, meta = await H.repeaters(getattr(bot.brain, "client", None), place, {"cfg": bot.cfg, "fresh": True})
+    except Exception as e:
+        log.info("RepeaterBook test for %r failed: %s", place, e)
+        return J({"ok": False, "error": str(e)[:300]})
+    log.info("RepeaterBook test for %r: %d repeaters", place, meta.get("count", 0))
+    lines = text.splitlines()
+    return J({"ok": True, "text": lines[0], "sample": lines[1:4], **meta})
+
+
 @routes.get("/api/models")
 async def models(request):
     try:
