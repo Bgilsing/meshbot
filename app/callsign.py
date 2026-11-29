@@ -22,6 +22,16 @@ CALLOOK_URL = "https://callook.info/{call}/json"
 NS = {"q": "http://xmldata.qrz.com"}
 CALL_RE = re.compile(r"^(?:[A-Z0-9]{1,4}/)?([A-Z0-9]{1,3}[0-9][A-Z0-9]{0,4})(?:/[A-Z0-9]{1,4})?$")
 CACHE_S = 86400
+# A callsign written inside a node name: letters-only suffix, typed in capitals ("KE9XYZ-SW99" -> KE9XYZ).
+_IN_NAME = re.compile(r"(?:[A-Z]{1,2}|[0-9][A-Z]|[A-Z][0-9])[0-9][A-Z]{1,4}")
+
+
+def callsign_in(name: str) -> str | None:
+    """The amateur callsign in a mesh node name, or None. Only capitalised tokens count, to avoid ordinary words."""
+    for tok in re.findall(r"[A-Za-z0-9]+", str(name or "")):
+        if _IN_NAME.fullmatch(tok):
+            return tok
+    return None
 
 
 def normalize(call: str) -> str:
