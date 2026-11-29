@@ -175,6 +175,14 @@ SECTIONS = [
           "Used when someone asks about the weather without saying where. City, 'City, ST' or ZIP."),
         F("weather_units", "choice", "Weather units", "imperial", "", choices=["imperial", "metric"]),
     ]},
+    {"id": "hamtools", "title": "Ham radio tools (repeaters)", "prefix": "hamtools", "fields": [
+        F("repeaterbook_contact", "str", "RepeaterBook contact", "",
+          "Your contact email (or URL), sent in the User-Agent as RepeaterBook requires. Needs the RepeaterBook "
+          "token in Secrets; without both, repeater questions fall back to web search."),
+        F("repeater_radius_mi", "float", "Repeater radius (mi)", 25, "How far from the place to list repeaters.",
+          5, 150),
+        F("repeater_max", "int", "Max repeaters listed", 30, "Nearest ones first; the rest are counted only.", 5, 60),
+    ]},
     {"id": "mesh", "title": "Mesh data (CoreScope, openHop, radio queries)", "prefix": "mesh", "fields": [
         F("corescope_url", "str", "CoreScope URL", "http://127.0.0.1:8090", "CoreScope (MeshCore network analyzer) API; no auth."),
         F("openhop_url", "str", "openHop URL", "http://127.0.0.1:8000",

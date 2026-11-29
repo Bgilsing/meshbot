@@ -48,7 +48,8 @@ def atomic_write(path: Path, text: str) -> None:
 class Secrets:
     """Secrets set from the web UI, in data/secrets.json (mode 600). Values never leave the server.
 
-    Keys: "llm_api_key", "openhop_api_key", "guest_passwords" ("Name=password" lines), "web_password_hash",
+    Keys: "llm_api_key", "openhop_api_key", "qrz_username"/"qrz_password", "repeaterbook_token",
+    "guest_passwords" ("Name=password" lines), "web_password_hash",
     "channel:<channel name>" (32 hex chars).
     """
 

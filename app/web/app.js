@@ -779,6 +779,7 @@ TABS.settings = async main => {
   const ohKey = h("input", { type: "password", placeholder: sec.openhop_api_key ? "(set; type to replace)" : "API token", autocomplete: "off", style: "width:320px" });
   const qrzUser = h("input", { type: "text", placeholder: sec.qrz ? "(set) username" : "QRZ username", autocomplete: "off", style: "width:160px" });
   const qrzPass = h("input", { type: "password", placeholder: "QRZ password", autocomplete: "off", style: "width:160px" });
+  const rbToken = h("input", { type: "password", placeholder: sec.repeaterbook_token ? "(set; type to replace)" : "app_...", autocomplete: "off", style: "width:320px" });
   const guestPw = h("textarea", { placeholder: "IN.ALL.Example.Rptr=hello", autocomplete: "off", style: "min-height:60px;width:420px" });
   const pwCur = h("input", { type: "password", placeholder: "current password", autocomplete: "current-password" });
   const pwNew = h("input", { type: "password", placeholder: "new password (8+ chars)", autocomplete: "new-password" });
@@ -809,6 +810,14 @@ TABS.settings = async main => {
           state.settings = await api("POST", "/api/secrets", { qrz_username: null, qrz_password: null }); showTab("settings"); } }, "Clear") : "",
         h("button", { onclick: async () => { const c = prompt("Callsign to test:", "W1AW"); if (!c) return;
           const r = await api("POST", "/api/test_callsign", { callsign: c }); r.ok ? toast(`${r.text} (${r.source || "no record"})`) : toast(r.error, true); } }, "Test lookup"))),
+    h("label", { class: "field" }, h("div", {}, "RepeaterBook API token", h("div", { class: "help" },
+        "For 'hamtools repeaters' (request one at repeaterbook.com; see the README). Also set your contact in Ham radio tools below. Without it, repeater questions use web search. ",
+        sec.repeaterbook_token ? "Set." : "Not set.")),
+      h("div", { class: "row" }, rbToken,
+        h("button", { class: "primary", onclick: async () => { if (!rbToken.value) return;
+          state.settings = await api("POST", "/api/secrets", { repeaterbook_token: rbToken.value }); toast("RepeaterBook token saved"); showTab("settings"); } }, "Save"),
+        sec.repeaterbook_token ? h("button", { class: "danger", onclick: async () => { if (!confirm("Clear the RepeaterBook token?")) return;
+          state.settings = await api("POST", "/api/secrets", { repeaterbook_token: null }); showTab("settings"); } }, "Clear") : "")),
     h("label", { class: "field" }, h("div", {}, "Repeater guest passwords", h("div", { class: "help" },
         "One per line: Repeater name=password. Used by radio queries; others use the default guest password in Mesh data. ",
         (sec.guest_passwords || []).length ? `Set for: ${sec.guest_passwords.join(", ")}. Saving replaces the whole list.` : "None set.")),
