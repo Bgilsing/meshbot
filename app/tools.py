@@ -431,6 +431,8 @@ def enabled_tools(channel: dict) -> list[str]:
         names.append("weather")
     if channel.get("callsign_lookup"):
         names.append("callsign_lookup")
+    if channel.get("hamtools"):
+        names.append("hamtools")
     if channel.get("mesh_data"):
         names += list(MESH_TOOLS)
     if channel.get("advert_requests"):
@@ -488,6 +490,8 @@ def summarize_args(name: str, args: dict) -> str:
         return " ".join(str(args.get(k) or "") for k in ("action", "location", "units", "about")).strip()[:200]
     if name == "follow_feature":
         return f"#{args.get('id')} {'unfollow' if args.get('follow') is False else 'follow'}"
+    if name == "hamtools":
+        return f"{args.get('topic') or ''} {args.get('location') or ''}".strip()[:200]
     return str(args.get("query") or args.get("url") or args.get("location") or args.get("callsign")
                or args.get("summary") or "")[:200]
 
@@ -500,3 +504,6 @@ def parse_args(raw) -> dict:
         return v if isinstance(v, dict) else {}
     except json.JSONDecodeError:
         return {}
+
+
+from . import hamtools as _hamtools  # noqa: E402,F401  registers DEFS/HELP["hamtools"] (it imports this module)

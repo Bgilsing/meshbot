@@ -16,7 +16,8 @@ from .tools import enabled_tools
 from .history import Msg
 from . import tools as T
 from .hass import HassTools
-from .callsign import CallsignLookup
+from .callsign import CallsignLookup, callsign_in
+from . import hamtools as H
 from .profiles import describe
 
 log = logging.getLogger("meshbot.brain")
@@ -101,6 +102,14 @@ def tool_rules(channel: dict, max_calls: int) -> str:
                    "someone asks for the person behind a callsign (their name, where they're from) or whether a call "
                    "is valid. For a plain 'who is X' about a mesh user, lead with their nodes (mesh tools, if offered) "
                    "and only add the licensee details when asked. Many node names contain the owner's callsign.")
+    if "hamtools" in names:
+        out.append("- HF, band, propagation, solar flux, sunspot, K/A index or 'conditions' questions: call hamtools "
+                   "with topic=hf (not web_search). parts: the 'Best now' bands and the key indices in plain words; "
+                   "more: the full day/night band table and the remaining numbers.")
+        if channel.get("_ham"):
+            out.append(f"- The asker is a licensed ham (callsign {channel['_ham']}). When their question touches "
+                       "radio, propagation, nets or repeaters, use hamtools. The first time it's relevant in this "
+                       "thread, briefly mention they can ask for 'hamtools' (HF conditions now; more coming).")
     if "mesh_node" in names:
         radio = ("Radio queries are ON: naming a repeater in repeater_status/repeater_neighbors logs in to it "
                  "over the air, and mesh_hops live=true runs a path discovery. These use airtime, so only when "
@@ -364,6 +373,8 @@ class Brain:
         channel = {**channel, "weather_location": self.cfg.value("tools.weather_location"),
                    "_features_url": str(self.cfg.value("features.public_url") or "").strip(),
                    "_dm_profiles": bool(self.cfg.value("direct.profiles"))}
+        if (ham := callsign_in(channel.get("_sender") or "")):
+            channel["_ham"] = ham
         prof = profile_of(channel)
         if prof.get("location"):
             channel["weather_location"] = prof["location"]
@@ -473,6 +484,11 @@ class Brain:
             if not place:
                 raise T.ToolError("no location given and no default weather location is set")
             return await T.weather(self.client, place, str(prof.get("units") or tcfg["weather_units"]))
+        if name == "hamtools":
+            place = (str(args.get("location") or "").strip()
+                     or str(profile_of(channel or {}).get("location") or "").strip()
+                     or str(tcfg["weather_location"] or "").strip())
+            return await H.hamtools(self.client, str(args.get("topic") or ""), place, ctx={"channel": channel or {}})
         raise T.ToolError(f"unknown tool {name}")
 
     async def search(self, query: str) -> tuple[str, int]:

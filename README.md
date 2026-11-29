@@ -32,6 +32,7 @@ LoRa radio <-> openHop repeater --(companion protocol, TCP 127.0.0.1:5070)--> me
   - web search (via a LiteLLM MCP server such as Brave) plus reading pages
   - weather (Open-Meteo, plus US NWS alerts)
   - amateur callsign lookup: first name, last initial and city/state only (QRZ, or free US FCC data)
+  - ham radio tools (`hamtools`): HF band and propagation conditions (HamQSL + NOAA SWPC), more topics coming
   - mesh data: nodes, last heard, hops, neighbors and network activity, from
     [CoreScope](https://github.com/kpa-clawbot/corescope) and openHop
   - radio queries: guest login to a repeater for its neighbors or status, and live path discovery
@@ -208,6 +209,19 @@ a timeout to every message. "Test models" on the Dashboard ends a hold early.
     never sees them.
   - The prompt makes mesh data the default answer to "who is" questions. Personal details are given only when
     someone asks for them.
+- **Ham radio tools (hamtools)** (`app/hamtools.py`, on by default): one `hamtools` tool with a `topic` argument, so
+  ham features share a single switch ("Ham radio tools") and one entry in the model's tool list.
+  - `hf`: HF band and propagation conditions. The answer leads with "Best now", the band groups HamQSL rates Good
+    for the current local day or night (day = 06:00-18:00 in the container's `TZ`), then the indices in plain
+    words (SFI, sunspots, K with NOAA's quiet/unsettled/storm wording, A, X-ray, noise), then the full day/night
+    table for "more".
+  - Sources: HamQSL's solar XML (`hamqsl.com/solarxml.php`) for the indices and calculated band conditions, and
+    NOAA SWPC's planetary K index (`services.swpc.noaa.gov/json/planetary_k_index_1m.json`) for a fresher K. If one
+    source is down the other is used and the answer says so; if both are down the tool reports it.
+  - Results are cached for 30 minutes (5 minutes when a source failed), so busy channels don't hammer the sources.
+  - Senders with a callsign in their node name are treated as hams: when radio comes up, the model uses hamtools
+    and mentions once per thread that they can ask for it. Others don't hear about it unprompted.
+  - More topics (e.g. nearby repeaters, ham resources) will join the same tool.
 - **Mesh data** (`app/meshdata.py`): `mesh_node`, `mesh_nodes`, `mesh_overview`, `mesh_hops`, `repeater_status`,
   `repeater_neighbors`.
   - Sources: CoreScope's REST API (channel message text is never read), the companion's route and advert-path

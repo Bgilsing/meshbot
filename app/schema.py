@@ -53,6 +53,9 @@ CHANNEL_FIELDS = [
     F("callsign_lookup", "bool", "Callsign lookup", True,
       "Look up amateur callsigns: first name, last initial and city/state only. Uses QRZ when its login is set in "
       "Secrets, otherwise free US FCC data (callook.info)."),
+    F("hamtools", "bool", "Ham radio tools", True,
+      "Ham radio questions: HF band and propagation conditions (HamQSL + NOAA SWPC), more topics later. Licensed "
+      "hams (a callsign in their node name) are told about it when radio comes up."),
     F("mesh_data", "bool", "Mesh data tools", False,
       "Let the model look up nodes, hops, network activity (CoreScope) and our repeater's stats (openHop). "
       "Read-only, nothing is transmitted."),
@@ -99,6 +102,7 @@ DIRECT_FIELDS = [
     F("web_search", "bool", "Web search + read pages", False, ""),
     F("weather", "bool", "Weather tool", True, ""),
     F("callsign_lookup", "bool", "Callsign lookup", True, ""),
+    F("hamtools", "bool", "Ham radio tools", True, ""),
     F("mesh_data", "bool", "Mesh data tools", False, ""),
     F("radio_queries", "bool", "Radio queries", False, "Needs Mesh data tools on."),
     F("more_pages", "int", "Batches for 'more'", 10, "Long lists go out Max parts at a time; 'more' sends the "
