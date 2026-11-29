@@ -7,14 +7,13 @@ from __future__ import annotations
 import math
 import time
 
-from . import tools as T
-
 CACHE_S = 86400
 _cache: dict[str, tuple[float, tuple[float, float, str]]] = {}
 
 
 async def locate(client, place: str) -> tuple[float, float, str]:
     """(lat, lon, label) for a ZIP, 'City, ST' or place name. Raises ToolError when it can't be found."""
+    from . import tools as T  # here, not at the top: tools -> hamtools -> resources -> geo would be circular
     key = " ".join(str(place or "").lower().split())
     if not key:
         raise T.ToolError("no location given")

@@ -24,6 +24,8 @@ LoRa radio <-> openHop repeater --(companion protocol, TCP 127.0.0.1:5070)--> me
   have their own settings (mode, models, tools, caps).
 - **Feature requests:** when people ask for something the bot can't do yet, it logs it for you to review and
   submit as a GitHub issue.
+- **Discoverable without chatter:** "help" lists what the bot can do (no model call), and short tips ride along
+  only in a reply's spare bytes. Hams get a ",73" sign-off.
 - **Adverts** every 48 h (configurable), from a Dashboard button, or when a mesh user asks for one, so nodes can
   find the bot and DM it.
 - **New repeater alerts** (optional): a short post on a channel when new repeaters show up near a place you choose.
@@ -94,7 +96,9 @@ the companion on its own.
 - `data/secrets.json` (mode 600): API keys, repeater guest passwords, the hashed web password and private channel
   keys set from the UI.
 - `data/history.db`: messages and decisions. `data/decisions.jsonl` is a copy of the decisions for `jq`.
-- `data/state.json`: when the last advert went out, and the repeaters new repeater alerts already know about.
+- `data/state.json`: when the last advert and the last channel tip went out, and the repeaters new repeater
+  alerts already know about.
+- `data/engagement.json`: who the bot has answered by DM and which tips they've seen (for the hint and tips).
 - `data/features.json`: feature requests logged by the bot.
 - `data/profiles.json`: user profiles (what people asked the bot to remember about them).
 - `data/resources.json`: local ham and emergency resources (ARES, SkyWarn, nets...) from the Resources tab.
@@ -126,6 +130,39 @@ CLI replay: `docker compose exec meshbot python -m app.replay --last 20 --change
   (10 x 3 = 30 packets); `0` turns this off, and then long answers are shortened as before. Unsent packets are
   dropped after 30 minutes or when the bot gives a new answer in that conversation. Decisions and the Playground
   show what's held.
+
+### Ham sign-off (",73")
+- When the asker's node name holds an amateur callsign (`N0CALL-SW99`), the reply's very last packet ends with
+  Settings > General > "Ham sign-off" (`signoff_text`, default `,73`). Room is kept for it, so the text is cut
+  instead of the sign-off; a paged answer gets it only on its final batch. Not added when the reply already ends in
+  73. Switched per channel and for DMs with "Sign off to hams" (`ham_signoff`, on by default).
+
+### Help, tips and discoverability
+None of these add a packet to a reply, and only the opt-in channel tip is unsolicited.
+- **"help":** a message of just "help", "commands", "menu", "what can you do" or "?" (optionally with the bot's
+  name in front) is answered straight from the settings, with no model call: "I can: ..." with what's switched on
+  in that conversation, "Hams: ask for hamtools" for a ham when hamtools is on, and `<public page>/#can` when the
+  public page URL is set. A long list is paged like any answer ("more"); caps, cooldowns and shadow mode apply.
+  Switched per channel and for DMs with "'help' command" (`help_command`, on by default). The model is told people
+  can say "help".
+- **Public page:** the public feature page starts with "What <bot> can do" (`#can`), built from the
+  direct-message tools, with one line on how to reach the bot (Settings > Feature requests > "Public page: how to
+  reach the bot", `features.public_capabilities_intro`).
+- **First-contact hint:** the first DM reply to someone the bot has never answered by DM ends with "Say 'help' to
+  see what I can do." when it fits in the last packet (`tips.first_contact_hint`). Never on a help reply.
+- **Tips:** now and then a reply ends with one short tip from the catalog in `app/engagement.py` (`TIPS`): e.g.
+  "DM me your ZIP" after a weather answer to someone with no saved profile, "follow #N" after a feature request,
+  hamtools for hams, or "say 'help'". At most one per reply, only in the last packet's spare bytes (never on a
+  paged reply), only if the tool it mentions is on there, and the same person sees the same tip at most once per
+  `tips.interval_days` (default 7). Order at the end of the packet: reply, tip, sign-off. The decision log shows
+  which tip went out (`tip`).
+- **Channel tip (opt-in):** set `tips.channel` to a configured channel and every `tips.channel_interval_h` hours
+  (default 168, a week) the bot posts one packet there: "I'm <bot>: say '<bot> help' to see what I can do. Today's
+  tip: ...", rotating through the tips. Only while that channel is live and transmitting is on; otherwise it's
+  logged ("SHADOW would post tip"). The time and rotation are kept in `data/state.json`.
+- Settings > Tips & discoverability: `enabled` (master switch for the hint, tips and channel tip), `interval_days`,
+  `first_contact_hint`, `channel`, `channel_interval_h`. Tips and the hint are recorded only when the reply was
+  actually sent.
 
 ### Direct messages
 - DMs arrive through the same companion. Each sender is a conversation named `@<their node name>`, shown in Live,

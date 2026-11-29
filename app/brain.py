@@ -190,6 +190,7 @@ def runtime_rules(bot_name: str, channel: dict, now: datetime | None = None, max
         f"- Local time now: {now.strftime('%A %Y-%m-%d %H:%M %Z')}.\n"
         f"- {'Direct message' if dm else 'Eagerness'}: {eager}\n"
         + tool_rules(channel, max_searches)
+        + help_rule(channel)
         + "\n"
         "## Output format\n"
         'Reply with ONLY a JSON object: {"respond": true|false, "reason": "<few words why>", "parts": ["..."], '
@@ -200,6 +201,13 @@ def runtime_rules(bot_name: str, channel: dict, now: datetime | None = None, max
         "- Do not number the parts; that is added for you.\n"
         + more_rule(channel)
     )
+
+
+def help_rule(channel: dict) -> str:
+    if not channel.get("help_command", True):
+        return ""
+    return ("- People can say 'help' to get a list of what you can do (sent for you, no reply needed from you). When "
+            "someone asks what you can do or how to use you, answer briefly and mention they can say 'help'.\n")
 
 
 def more_rule(channel: dict) -> str:

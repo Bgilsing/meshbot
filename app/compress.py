@@ -107,8 +107,17 @@ class Fit:
     resplit: bool = False    # model's own split was not usable
 
 
+def _split_reserving(text: str, budget: int, reserve: int) -> list[str]:
+    """split_text, with `reserve` bytes left free at the end of the last chunk."""
+    c = split_text(text, budget)
+    if reserve and blen(c[-1]) + reserve > budget:
+        c = c[:-1] + split_text(c[-1], budget - reserve)
+    return c
+
+
 def fit(raw_parts: list[str], bot_name: str, packet_text_bytes: int, max_parts: int,
-        allow_truncate: bool = True, prefix: bool = True) -> Fit:
+        allow_truncate: bool = True, prefix: bool = True, reserve: int = 0) -> Fit:
+    """`reserve` bytes stay free at the end of the last packet (for a sign-off added afterwards)."""
     parts = [p for p in (clean(x, bot_name) for x in raw_parts or []) if p]
     if not parts:
         return Fit()
@@ -117,14 +126,15 @@ def fit(raw_parts: list[str], bot_name: str, packet_text_bytes: int, max_parts: 
 
     # 1) Keep the model's own split if it fits as-is.
     n = len(parts)
-    if n <= max_parts and all(blen(p) <= part_budget(packet_text_bytes, bot_name, n, prefix) for p in parts):
+    b = part_budget(packet_text_bytes, bot_name, n, prefix)
+    if n <= max_parts and all(blen(p) <= b for p in parts) and blen(parts[-1]) + reserve <= b:
         chunks = parts
     else:
         res.resplit = True
         text = " ".join(parts)
         chunks = None
         for k in range(1, max_parts + 1):
-            c = split_text(text, part_budget(packet_text_bytes, bot_name, k, prefix))
+            c = _split_reserving(text, part_budget(packet_text_bytes, bot_name, k, prefix), reserve)
             if len(c) <= k:
                 chunks = c
                 break
@@ -134,7 +144,7 @@ def fit(raw_parts: list[str], bot_name: str, packet_text_bytes: int, max_parts: 
                 return res
             b = part_budget(packet_text_bytes, bot_name, max_parts, prefix)
             c = split_text(text, b)[:max_parts]
-            c[-1] = _shorten_last(c[-1], b)
+            c[-1] = _shorten_last(c[-1], b - reserve)
             chunks, res.truncated = c, True
 
     n = len(chunks)
@@ -171,10 +181,11 @@ def _take(text: str, budget: int, n: int, last_less: int = 0) -> tuple[list[str]
 
 
 def paginate(raw_parts: list[str], bot_name: str, packet_text_bytes: int, max_parts: int, max_batches: int,
-             prefix: bool = True, hint: str = MORE_HINT) -> list[list[str]]:
+             prefix: bool = True, hint: str = MORE_HINT, reserve: int = 0) -> list[list[str]]:
     """Split a long answer into numbered packets ("1/8" ... "8/8", counted over the whole answer) and group
     them into batches of max_parts: the first batch goes out at once, each "more" sends the next. The last
-    packet of every batch but the final one ends with `hint`. Past max_batches the answer is cut with "..."."""
+    packet of every batch but the final one ends with `hint`. Past max_batches the answer is cut with "...".
+    `reserve` bytes stay free at the end of the very last packet (for a sign-off added afterwards)."""
     pieces = [p for p in (clean(x, bot_name) for x in raw_parts or []) if p]
     # The model often splits a list over several strings; keep the list's separator where they join.
     sep = "; " if sum(p.count("; ") for p in pieces) >= sum(p.count(", ") for p in pieces) else ", "
@@ -184,25 +195,28 @@ def paginate(raw_parts: list[str], bot_name: str, packet_text_bytes: int, max_pa
     max_parts, max_batches = max(1, int(max_parts)), max(1, int(max_batches))
     if not text:
         return []
-    if blen(text) <= part_budget(packet_text_bytes, bot_name, 1, prefix):
+    if blen(text) + reserve <= part_budget(packet_text_bytes, bot_name, 1, prefix):
         return [[text]]
     cap = max_parts * max_batches
     b = part_budget(packet_text_bytes, bot_name, 1, prefix) - blen(f" {cap}/{cap}")
     batches: list[list[str]] = []
     while text:
         if len(batches) == max_batches - 1:  # last batch allowed: no hint, cut what doesn't fit
-            chunks, rest = _take(text, b, max_parts)
+            chunks, rest = _take(text, b, max_parts, reserve)
             if rest:
-                chunks[-1] = _shorten_last(chunks[-1], b)
+                chunks[-1] = _shorten_last(chunks[-1], b - reserve)
             batches.append(chunks)
             break
-        chunks, rest = _take(text, b, max_parts, blen(hint))
+        chunks, rest = _take(text, b, max_parts, max(blen(hint), reserve))
         if rest:
             batches.append(chunks)
             text = rest
             continue
         # Everything left fits in this batch; take it again without reserving room for the hint.
-        batches.append(_take(text, b, max_parts)[0])
+        chunks, rest = _take(text, b, max_parts, reserve)
+        if rest:
+            chunks[-1] = _shorten_last(chunks[-1], b - reserve)
+        batches.append(chunks)
         break
     total = sum(len(c) for c in batches)
     out, i = [], 0
@@ -215,3 +229,18 @@ def paginate(raw_parts: list[str], bot_name: str, packet_text_bytes: int, max_pa
             batch[-1] += hint
         out.append(batch)
     return out
+
+
+def decorate(packet: str, marked: bool, tip: str = "", signoff: str = "") -> str:
+    """The packet with " <tip>" and then the sign-off added to its text, before the " 2/3" marker (`marked`).
+    A sign-off starting with "," or ";" replaces a single final period ("Sunny.,73" -> "Sunny,73")."""
+    mark = ""
+    m = re.search(r" \d+/\d+$", packet) if marked else None
+    if m:
+        packet, mark = packet[:m.start()], m.group(0)
+    text = packet + (" " + tip if tip else "")
+    if signoff:
+        if signoff[0] in ",;" and re.search(r"(?<!\.)\.$", text):
+            text = text[:-1]
+        text += signoff
+    return text + mark

@@ -14,6 +14,7 @@ from pathlib import Path
 from aiohttp import web
 
 from .features import asks as ask_count, scrub
+from .tools import capabilities
 
 log = logging.getLogger("meshbot.public")
 BOT = web.AppKey("bot", object)
@@ -51,6 +52,23 @@ def _date(ts) -> str:
     return datetime.fromtimestamp(ts).strftime("%b %-d, %Y") if ts else ""
 
 
+def public_capabilities(bot) -> list[str]:
+    """What the bot can do, from the direct-message settings (the tools anyone can reach by DM)."""
+    ch = {**bot.cfg.dm_profile("x"), "_follow_features": bool(bot.cfg.value("features.notify_followers"))}
+    return capabilities(ch)
+
+
+def can_section(bot) -> str:
+    name = str(bot.cfg.bot_name)
+    intro = str(bot.cfg.value("features.public_capabilities_intro") or "").strip() or (
+        f"Send {name} a direct message, or say its name on a channel it listens on. "
+        "Say 'help' on the mesh for this list.")
+    rows = "".join(f"<li>{html.escape(c)}</li>" for c in public_capabilities(bot)) or \
+        "<li>Answer questions from what it knows.</li>"
+    return (f'<section id="can"><h2>What {html.escape(name)} can do</h2><p class="sub">{html.escape(intro)}</p>'
+            f"<ul>{rows}</ul></section>")
+
+
 def render(bot) -> str:
     items = public_items(bot)
     bot_name = html.escape(str(bot.cfg.bot_name))
@@ -84,6 +102,7 @@ header {{ display:flex; align-items:center; gap:12px; margin-bottom:8px; }}
 header img {{ width:36px; height:36px; }}
 h1 {{ font-size:22px; margin:0; }}
 .intro {{ color:var(--muted); margin:0 0 24px; }}
+.sub {{ color:var(--muted); margin:0 0 8px; font-size:14px; }}
 h2 {{ font-size:15px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:28px 0 8px; }}
 h2 .n {{ font-weight:400; }}
 ul {{ list-style:none; margin:0; padding:0; background:var(--panel); border:1px solid var(--line); border-radius:10px; }}
@@ -101,6 +120,7 @@ footer {{ margin-top:32px; color:var(--muted); font-size:13px; }}
 <header><img src="favicon.svg" alt=""><h1>{title}</h1></header>
 <p class="intro">{intro or f"Things people have asked {bot_name} for on the mesh that it can't do yet. "
                            "Ask it on the mesh; if it can't help, your idea lands here."}</p>
+{can_section(bot)}
 {body}
 <footer>Updated {datetime.now().strftime("%b %-d, %Y %H:%M")}</footer>
 </main></body></html>"""
