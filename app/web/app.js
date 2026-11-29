@@ -115,13 +115,30 @@ function directCard(s) {
       h("div", {}, "DM mode"), h("div", {}, sel),
       h("div", {}, "DM replies"), h("div", {}, `${d.replies_last_hour || 0} this hour · ${(d.conversations || []).length} conversations (30 d)`),
       h("div", {}, "Last advert"), h("div", {}, a.last ? `${ago(a.last)} (${a.last_source})` : "none yet"),
-      h("div", {}, "Schedule"), h("div", {}, a.interval_h ? `every ${a.interval_h} h, ${a.flood ? "flood" : "zero-hop"}` : "off")),
+      h("div", {}, "Schedule"), h("div", {}, a.interval_h ? `every ${a.interval_h} h, ${a.flood ? "flood" : "zero-hop"}` : "off"),
+      h("div", {}, "Repeater alerts"), h("div", {}, repeaterAlertLine(s.repeater_alerts))),
     ...(a.recent || []).filter(r => r.error).slice(-2).map(r => h("div", { class: "small", style: "color:var(--bad)" }, `${ago(r.ts)}: ${r.error}`)),
     h("div", { class: "row", style: "margin-top:6px" }, h("button", { onclick: async e => {
       if (!confirm(`Send a ${a.flood ? "flood" : "zero-hop"} advert now?`)) return;
       e.target.disabled = true;
       try { await api("POST", "/api/advert"); toast("Advert sent"); } finally { e.target.disabled = false; } } }, "Send advert"),
       h("span", { class: "muted small" }, "Nodes need the bot's advert before they can DM it.")));
+}
+
+// New repeater alerts: state plus a "Check now" button (same caps and modes as the scheduled check).
+function repeaterAlertLine(r) {
+  if (!r || !r.enabled) return h("span", { class: "muted" }, "off");
+  const lc = r.last_check, bits = [r.channel || "no channel",
+    r.seeded ? `last post ${r.last_post ? ago(r.last_post) : "never"}` : "not seeded yet", `${r.pending} pending`];
+  return h("span", {}, bits.join(" · "), " ",
+    h("button", { class: "small", onclick: async e => {
+      e.target.disabled = true;
+      try {
+        const x = await api("POST", "/api/repeater_alerts/check");
+        toast(`${x.in_radius} repeaters in range, ${x.new} new` + (x.posted ? ", posted" : x.note ? ` (${x.note})` : ""));
+      } finally { e.target.disabled = false; } } }, "Check now"),
+    r.error ? h("div", { class: "small", style: "color:var(--bad)" }, r.error) : "",
+    lc && lc.text && !lc.posted ? h("div", { class: "muted small" }, `Would post: ${lc.text}`) : "");
 }
 
 function meshCard(m) {
@@ -763,6 +780,7 @@ TABS.settings = async main => {
   for (const s of state.schema.sections) {
     const ctrls = s.fields.map(f => { const path = (s.prefix ? s.prefix + "." : "") + f.key; return [path, f, fieldControl(f, vals[path])]; });
     main.append(h("div", { class: "card" }, h("h2", {}, s.title), s.id === "defaults" ? h("div", { class: "muted small" }, "Each channel uses these unless it overrides them on the Channels tab.") : "",
+      s.help ? h("div", { class: "muted small" }, s.help) : "",
       ...ctrls.map(([, f, c]) => h("label", { class: "field" }, h("div", {}, f.label, h("div", { class: "help" }, f.help)), c.el)),
       s.id === "home_assistant" ? hassCheck() : "",
       h("div", { class: "row end" }, h("button", { class: "primary", onclick: async () => {
