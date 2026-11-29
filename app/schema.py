@@ -78,6 +78,12 @@ CHANNEL_FIELDS = [
 CHANNEL_FIELDS.append(F("profiles", "bool", "User profiles", False,
                         "Let senders' saved profiles personalize answers here; saving or viewing a profile is "
                         "DM-only."))
+SIGNOFF = F("ham_signoff", "bool", "Sign off to hams", True,
+            "When the asker's node name holds an amateur callsign, end the reply with the sign-off (Settings > "
+            "General).")
+HELP_CMD = F("help_command", "bool", "'help' command", True,
+             "'help' (or 'commands', 'menu', '?') lists what the bot can do here, without a model call.")
+CHANNEL_FIELDS += [SIGNOFF, HELP_CMD]
 
 # Direct messages: one profile for every sender. Same meaning as the channel fields; blank model = Settings > Model.
 DIRECT_FIELDS = [
@@ -109,6 +115,7 @@ DIRECT_FIELDS = [
 DIRECT_FIELDS.append(F("profiles", "bool", "User profiles", True,
                        "People can ask the bot to remember their location, units and a line about themselves "
                        "(\"clear my profile\" forgets it). Used to personalize answers."))
+DIRECT_FIELDS += [SIGNOFF, HELP_CMD]
 
 SECTIONS = [
     {"id": "general", "title": "General", "prefix": "", "fields": [
@@ -118,6 +125,9 @@ SECTIONS = [
           "Must match the openHop companion's node name. Use 'Rename companion' on the dashboard after changing it."),
         F("ignore_senders", "list", "Ignore senders", [],
           "Never reply to these (other bots). One per line, case-insensitive."),
+        F("signoff_text", "str", "Ham sign-off", ",73",
+          "Added to the end of a reply to someone whose node name holds a callsign (where 'Sign off to hams' is "
+          "on). Not added when the reply already ends in 73."),
         F("heartbeat_url", "str", "Uptime Kuma push URL", "", "Optional. Pinged every 60 s while connected.",
           placeholder="http://uptime-kuma:3001/api/push/..."),
     ]},
@@ -203,6 +213,9 @@ SECTIONS = [
           "Title of the public feature list (served on PUBLIC_PORT, see README). Blank = '<bot name> feature "
           "requests'."),
         F("public_intro", "str", "Public page intro", "", "One line under the title. Blank = a default."),
+        F("public_capabilities_intro", "str", "Public page: how to reach the bot", "",
+          "One line under 'What <bot> can do' on the public page. Blank = a default (DM it, or say its name "
+          "on a channel)."),
         F("public_details", "bool", "Show details publicly", False,
           "Off = the public page shows only titles, status and ask counts. The model writes the details from "
           "what people said, so check them before turning this on. Who asked, where, and your notes are never "
@@ -210,6 +223,19 @@ SECTIONS = [
         F("notify_followers", "bool", "DM followers on status change", True,
           "People can say 'follow #N' to get a direct message when you change that request's status. DMs only go "
           "out while Direct messages are live; otherwise they're logged."),
+    ]},
+    {"id": "tips", "title": "Tips & discoverability", "prefix": "tips", "fields": [
+        F("enabled", "bool", "Tips", True,
+          "Add one short tip to the end of a reply now and then (only in spare bytes of the last packet, never "
+          "an extra packet). Also switches the first-contact hint and the channel tip."),
+        F("interval_days", "int", "Same tip again after (days)", 7, "How often the same person may see the same tip",
+          1, 90),
+        F("first_contact_hint", "bool", "First-contact hint", True,
+          "The first DM reply to someone new ends with \"Say 'help' to see what I can do.\" when it fits."),
+        F("channel", "str", "Channel for a periodic tip", "",
+          "The only unsolicited traffic: post a short 'say help' line with a rotating tip on this channel. "
+          "Blank = off. Only posts while that channel is live."),
+        F("channel_interval_h", "int", "Channel tip every (h)", 168, "", 24, 720),
     ]},
     {"id": "home_assistant", "title": "Home Assistant (LiteLLM MCP)", "prefix": "home_assistant", "fields": [
         F("mcp_server", "str", "MCP server name", "",

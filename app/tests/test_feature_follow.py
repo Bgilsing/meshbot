@@ -237,6 +237,8 @@ def test_public_page_hides_followers(tmp_path, monkeypatch):
     async def go():
         async with TestClient(TestServer(make_public_app(bot))) as c:
             page = await (await c.get("/")).text()
+            page = page[page.index('<section id="can">'):]
+            page = page[page.index("</section>"):]  # "What it can do" may name the follow command itself
             raw = await (await c.get("/features.json")).text()
             for leak in ("Alice", "Bob", "a1b2c3", "bb11", "follow"):
                 assert leak not in page and leak not in raw, leak
