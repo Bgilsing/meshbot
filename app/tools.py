@@ -431,19 +431,45 @@ def enabled_tools(channel: dict) -> list[str]:
         names.append("weather")
     if channel.get("callsign_lookup"):
         names.append("callsign_lookup")
+    if channel.get("hamtools"):
+        names.append("hamtools")
     if channel.get("mesh_data"):
         names += list(MESH_TOOLS)
     if channel.get("advert_requests"):
         names.append("send_advert")
     if channel.get("feature_requests"):
-        names.append("request_feature")
-    if channel.get("feature_requests"):
-        names.append("add_feature_note")
+        names += ["request_feature", "add_feature_note"]
     if channel.get("profiles"):
         names.append("my_profile")
     if channel.get("feature_requests") and channel.get("_follow_features"):  # set by Brain.decide from settings
         names.append("follow_feature")
     return names
+
+
+# What each tool lets people do, in their words: for 'help', the public page and tips. Every tool needs an entry;
+# tools that share one blurb (the mesh tools) are listed once.
+HELP = {
+    "web_search": "Look things up on the web (news, facts, how-tos)",
+    "read_page": "Look things up on the web (news, facts, how-tos)",
+    "weather": "Weather and alerts for any place: 'weather in 62701'",
+    "callsign_lookup": "Ham callsign lookup: 'who is N0CALL?'",
+    **{n: "Mesh info: nodes, repeaters, who's up, hops, coverage" for n in MESH_TOOLS},
+    "send_advert": "Send the bot's advert so you can add it as a contact: 'send an advert'",
+    "request_feature": "Ask for something new: if I can't do it, I log it for the developer",
+    "add_feature_note": "Add detail to a feature request: 'add to #3: ...'",
+    "follow_feature": "Follow a feature request for DM updates: 'follow #3' / 'unfollow #3'",
+    "my_profile": "Remember your location and units (by DM): 'remember my zip 62701'",
+}
+
+
+def capabilities(channel: dict) -> list[str]:
+    """User-facing blurbs for the tools enabled in this conversation, in order, without repeats."""
+    out: list[str] = []
+    for n in enabled_tools(channel):
+        h = HELP.get(n)
+        if h and h not in out:
+            out.append(h)
+    return out
 
 
 def tool_defs(names: list[str]) -> list[dict]:
@@ -464,6 +490,8 @@ def summarize_args(name: str, args: dict) -> str:
         return " ".join(str(args.get(k) or "") for k in ("action", "location", "units", "about")).strip()[:200]
     if name == "follow_feature":
         return f"#{args.get('id')} {'unfollow' if args.get('follow') is False else 'follow'}"
+    if name == "hamtools":
+        return f"{args.get('topic') or ''} {args.get('location') or ''}".strip()[:200]
     return str(args.get("query") or args.get("url") or args.get("location") or args.get("callsign")
                or args.get("summary") or "")[:200]
 
@@ -476,3 +504,6 @@ def parse_args(raw) -> dict:
         return v if isinstance(v, dict) else {}
     except json.JSONDecodeError:
         return {}
+
+
+from . import hamtools as _hamtools  # noqa: E402,F401  registers DEFS/HELP["hamtools"] (it imports this module)

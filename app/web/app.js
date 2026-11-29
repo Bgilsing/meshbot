@@ -115,13 +115,30 @@ function directCard(s) {
       h("div", {}, "DM mode"), h("div", {}, sel),
       h("div", {}, "DM replies"), h("div", {}, `${d.replies_last_hour || 0} this hour · ${(d.conversations || []).length} conversations (30 d)`),
       h("div", {}, "Last advert"), h("div", {}, a.last ? `${ago(a.last)} (${a.last_source})` : "none yet"),
-      h("div", {}, "Schedule"), h("div", {}, a.interval_h ? `every ${a.interval_h} h, ${a.flood ? "flood" : "zero-hop"}` : "off")),
+      h("div", {}, "Schedule"), h("div", {}, a.interval_h ? `every ${a.interval_h} h, ${a.flood ? "flood" : "zero-hop"}` : "off"),
+      h("div", {}, "Repeater alerts"), h("div", {}, repeaterAlertLine(s.repeater_alerts))),
     ...(a.recent || []).filter(r => r.error).slice(-2).map(r => h("div", { class: "small", style: "color:var(--bad)" }, `${ago(r.ts)}: ${r.error}`)),
     h("div", { class: "row", style: "margin-top:6px" }, h("button", { onclick: async e => {
       if (!confirm(`Send a ${a.flood ? "flood" : "zero-hop"} advert now?`)) return;
       e.target.disabled = true;
       try { await api("POST", "/api/advert"); toast("Advert sent"); } finally { e.target.disabled = false; } } }, "Send advert"),
       h("span", { class: "muted small" }, "Nodes need the bot's advert before they can DM it.")));
+}
+
+// New repeater alerts: state plus a "Check now" button (same caps and modes as the scheduled check).
+function repeaterAlertLine(r) {
+  if (!r || !r.enabled) return h("span", { class: "muted" }, "off");
+  const lc = r.last_check, bits = [r.channel || "no channel",
+    r.seeded ? `last post ${r.last_post ? ago(r.last_post) : "never"}` : "not seeded yet", `${r.pending} pending`];
+  return h("span", {}, bits.join(" · "), " ",
+    h("button", { class: "small", onclick: async e => {
+      e.target.disabled = true;
+      try {
+        const x = await api("POST", "/api/repeater_alerts/check");
+        toast(`${x.in_radius} repeaters in range, ${x.new} new` + (x.posted ? ", posted" : x.note ? ` (${x.note})` : ""));
+      } finally { e.target.disabled = false; } } }, "Check now"),
+    r.error ? h("div", { class: "small", style: "color:var(--bad)" }, r.error) : "",
+    lc && lc.text && !lc.posted ? h("div", { class: "muted small" }, `Would post: ${lc.text}`) : "");
 }
 
 function meshCard(m) {
@@ -341,6 +358,50 @@ TABS.profiles = async main => {
         h("td", { class: "small" }, p.about || ""), h("td", { class: "muted small" }, p.updated ? ago(p.updated) : ""),
         h("td", {}, h("button", { onclick: () => del(p) }, "Delete")))))
       : h("div", { class: "muted", style: "margin-top:8px" }, "Nobody has saved a profile yet.")));
+};
+
+// ----- Resources -----
+const RESOURCE_KINDS = ["ares", "skywarn", "net", "club", "emcomm", "other"];
+TABS.resources = async main => {
+  const items = await api("GET", "/api/resources");
+  const editing = items.find(r => r.id === state.resEdit) || null;
+  const kind = h("select", {}, ...RESOURCE_KINDS.map(k => h("option", { value: k }, k)));
+  kind.value = editing ? editing.kind : "ares";
+  const name = h("input", { value: editing?.name || "", maxlength: 60, placeholder: "e.g. County ARES" });
+  const place = h("input", { value: editing?.place || "", maxlength: 60, placeholder: "ZIP or 'City, ST' (center of the area)" });
+  const radius = h("input", { type: "number", min: 1, max: 500, step: "any", value: editing?.radius_mi ?? 25 });
+  const text = h("textarea", { style: "min-height:50px", maxlength: 200, placeholder: "e.g. Net Mon 8pm 146.940- PL 100" });
+  text.value = editing?.text || "";
+  const done = msg => { state.resEdit = null; toast(msg); showTab("resources"); };
+  const submit = async e => {
+    const body = { kind: kind.value, name: name.value, place: place.value, radius_mi: Number(radius.value), text: text.value };
+    e.target.disabled = true;
+    try {
+      if (editing) { await api("PATCH", `/api/resources/${editing.id}`, body); done("Saved"); }
+      else { await api("POST", "/api/resources", body); done("Added"); }
+    } finally { e.target.disabled = false; }
+  };
+  const del = async r => {
+    if (!confirm(`Delete ${r.name}?`)) return;
+    await api("DELETE", `/api/resources/${r.id}`); done("Deleted");
+  };
+  main.append(h("div", { class: "card" },
+    h("h2", {}, h("span", {}, "Local resources"), h("span", { class: "muted small" }, `${items.length} saved`)),
+    h("div", { class: "muted small" }, "ARES groups, SkyWarn, nets, clubs and other local emergency or ham info. The bot answers these with \"hamtools resources\" for anyone asking about a place inside an entry's area (its place plus the radius). It always adds the nearest NOAA Weather Radio transmitters, and if there's no ARES/SkyWarn entry for the area it searches the web and says so. Stored in data/resources.json."),
+    items.length ? h("table", { style: "margin-top:8px" },
+      h("tr", {}, h("th", {}, "Kind"), h("th", {}, "Name"), h("th", {}, "Place"), h("th", {}, "Radius"), h("th", {}, "Text"), h("th", {}, "")),
+      ...items.map(r => h("tr", {}, h("td", {}, h("span", { class: "badge silent" }, r.kind)), h("td", {}, h("b", {}, r.name)),
+        h("td", {}, r.place || ""), h("td", {}, `${r.radius_mi} mi`), h("td", { class: "small" }, r.text || ""),
+        h("td", {}, h("span", { class: "row" },
+          h("button", { onclick: () => { state.resEdit = r.id; showTab("resources"); } }, "Edit"),
+          h("button", { onclick: () => del(r) }, "Delete"))))))
+      : h("div", { class: "muted", style: "margin-top:8px" }, "No resources yet.")),
+    h("div", { class: "card" }, h("h2", {}, editing ? `Edit #${editing.id} ${editing.name}` : "Add a resource"),
+      h("div", { class: "grid2" }, h("label", {}, "Kind"), kind, h("label", {}, "Name"), name, h("label", {}, "Place"), place,
+        h("label", {}, "Radius (mi)"), radius, h("label", {}, "Text"), text),
+      h("div", { class: "row end", style: "margin-top:8px" },
+        editing ? h("button", { onclick: () => { state.resEdit = null; showTab("resources"); } }, "Cancel") : "",
+        h("button", { class: "primary", onclick: submit }, editing ? "Save" : "Add"))));
 };
 
 // ----- Live -----
@@ -718,6 +779,7 @@ TABS.settings = async main => {
   const ohKey = h("input", { type: "password", placeholder: sec.openhop_api_key ? "(set; type to replace)" : "API token", autocomplete: "off", style: "width:320px" });
   const qrzUser = h("input", { type: "text", placeholder: sec.qrz ? "(set) username" : "QRZ username", autocomplete: "off", style: "width:160px" });
   const qrzPass = h("input", { type: "password", placeholder: "QRZ password", autocomplete: "off", style: "width:160px" });
+  const rbToken = h("input", { type: "password", placeholder: sec.repeaterbook_token ? "(set; type to replace)" : "app_...", autocomplete: "off", style: "width:320px" });
   const guestPw = h("textarea", { placeholder: "IN.ALL.Example.Rptr=hello", autocomplete: "off", style: "min-height:60px;width:420px" });
   const pwCur = h("input", { type: "password", placeholder: "current password", autocomplete: "current-password" });
   const pwNew = h("input", { type: "password", placeholder: "new password (8+ chars)", autocomplete: "new-password" });
@@ -748,6 +810,14 @@ TABS.settings = async main => {
           state.settings = await api("POST", "/api/secrets", { qrz_username: null, qrz_password: null }); showTab("settings"); } }, "Clear") : "",
         h("button", { onclick: async () => { const c = prompt("Callsign to test:", "W1AW"); if (!c) return;
           const r = await api("POST", "/api/test_callsign", { callsign: c }); r.ok ? toast(`${r.text} (${r.source || "no record"})`) : toast(r.error, true); } }, "Test lookup"))),
+    h("label", { class: "field" }, h("div", {}, "RepeaterBook API token", h("div", { class: "help" },
+        "For 'hamtools repeaters' (request one at repeaterbook.com; see the README). Also set your contact in Ham radio tools below. Without it, repeater questions use web search. ",
+        sec.repeaterbook_token ? "Set." : "Not set.")),
+      h("div", { class: "row" }, rbToken,
+        h("button", { class: "primary", onclick: async () => { if (!rbToken.value) return;
+          state.settings = await api("POST", "/api/secrets", { repeaterbook_token: rbToken.value }); toast("RepeaterBook token saved"); showTab("settings"); } }, "Save"),
+        sec.repeaterbook_token ? h("button", { class: "danger", onclick: async () => { if (!confirm("Clear the RepeaterBook token?")) return;
+          state.settings = await api("POST", "/api/secrets", { repeaterbook_token: null }); showTab("settings"); } }, "Clear") : "")),
     h("label", { class: "field" }, h("div", {}, "Repeater guest passwords", h("div", { class: "help" },
         "One per line: Repeater name=password. Used by radio queries; others use the default guest password in Mesh data. ",
         (sec.guest_passwords || []).length ? `Set for: ${sec.guest_passwords.join(", ")}. Saving replaces the whole list.` : "None set.")),
@@ -763,6 +833,7 @@ TABS.settings = async main => {
   for (const s of state.schema.sections) {
     const ctrls = s.fields.map(f => { const path = (s.prefix ? s.prefix + "." : "") + f.key; return [path, f, fieldControl(f, vals[path])]; });
     main.append(h("div", { class: "card" }, h("h2", {}, s.title), s.id === "defaults" ? h("div", { class: "muted small" }, "Each channel uses these unless it overrides them on the Channels tab.") : "",
+      s.help ? h("div", { class: "muted small" }, s.help) : "",
       ...ctrls.map(([, f, c]) => h("label", { class: "field" }, h("div", {}, f.label, h("div", { class: "help" }, f.help)), c.el)),
       s.id === "home_assistant" ? hassCheck() : "",
       h("div", { class: "row end" }, h("button", { class: "primary", onclick: async () => {

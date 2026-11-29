@@ -53,6 +53,9 @@ CHANNEL_FIELDS = [
     F("callsign_lookup", "bool", "Callsign lookup", True,
       "Look up amateur callsigns: first name, last initial and city/state only. Uses QRZ when its login is set in "
       "Secrets, otherwise free US FCC data (callook.info)."),
+    F("hamtools", "bool", "Ham radio tools", True,
+      "Ham radio questions: HF band and propagation conditions (HamQSL + NOAA SWPC), more topics later. Licensed "
+      "hams (a callsign in their node name) are told about it when radio comes up."),
     F("mesh_data", "bool", "Mesh data tools", False,
       "Let the model look up nodes, hops, network activity (CoreScope) and our repeater's stats (openHop). "
       "Read-only, nothing is transmitted."),
@@ -78,6 +81,12 @@ CHANNEL_FIELDS = [
 CHANNEL_FIELDS.append(F("profiles", "bool", "User profiles", False,
                         "Let senders' saved profiles personalize answers here; saving or viewing a profile is "
                         "DM-only."))
+SIGNOFF = F("ham_signoff", "bool", "Sign off to hams", True,
+            "When the asker's node name holds an amateur callsign, end the reply with the sign-off (Settings > "
+            "General).")
+HELP_CMD = F("help_command", "bool", "'help' command", True,
+             "'help' (or 'commands', 'menu', '?') lists what the bot can do here, without a model call.")
+CHANNEL_FIELDS += [SIGNOFF, HELP_CMD]
 
 # Direct messages: one profile for every sender. Same meaning as the channel fields; blank model = Settings > Model.
 DIRECT_FIELDS = [
@@ -99,6 +108,7 @@ DIRECT_FIELDS = [
     F("web_search", "bool", "Web search + read pages", False, ""),
     F("weather", "bool", "Weather tool", True, ""),
     F("callsign_lookup", "bool", "Callsign lookup", True, ""),
+    F("hamtools", "bool", "Ham radio tools", True, ""),
     F("mesh_data", "bool", "Mesh data tools", False, ""),
     F("radio_queries", "bool", "Radio queries", False, "Needs Mesh data tools on."),
     F("more_pages", "int", "Batches for 'more'", 10, "Long lists go out Max parts at a time; 'more' sends the "
@@ -109,6 +119,7 @@ DIRECT_FIELDS = [
 DIRECT_FIELDS.append(F("profiles", "bool", "User profiles", True,
                        "People can ask the bot to remember their location, units and a line about themselves "
                        "(\"clear my profile\" forgets it). Used to personalize answers."))
+DIRECT_FIELDS += [SIGNOFF, HELP_CMD]
 
 SECTIONS = [
     {"id": "general", "title": "General", "prefix": "", "fields": [
@@ -118,6 +129,9 @@ SECTIONS = [
           "Must match the openHop companion's node name. Use 'Rename companion' on the dashboard after changing it."),
         F("ignore_senders", "list", "Ignore senders", [],
           "Never reply to these (other bots). One per line, case-insensitive."),
+        F("signoff_text", "str", "Ham sign-off", ",73",
+          "Added to the end of a reply to someone whose node name holds a callsign (where 'Sign off to hams' is "
+          "on). Not added when the reply already ends in 73."),
         F("heartbeat_url", "str", "Uptime Kuma push URL", "", "Optional. Pinged every 60 s while connected.",
           placeholder="http://uptime-kuma:3001/api/push/..."),
     ]},
@@ -161,6 +175,14 @@ SECTIONS = [
           "Used when someone asks about the weather without saying where. City, 'City, ST' or ZIP."),
         F("weather_units", "choice", "Weather units", "imperial", "", choices=["imperial", "metric"]),
     ]},
+    {"id": "hamtools", "title": "Ham radio tools (repeaters)", "prefix": "hamtools", "fields": [
+        F("repeaterbook_contact", "str", "RepeaterBook contact", "",
+          "Your contact email (or URL), sent in the User-Agent as RepeaterBook requires. Needs the RepeaterBook "
+          "token in Secrets; without both, repeater questions fall back to web search."),
+        F("repeater_radius_mi", "float", "Repeater radius (mi)", 25, "How far from the place to list repeaters.",
+          5, 150),
+        F("repeater_max", "int", "Max repeaters listed", 30, "Nearest ones first; the rest are counted only.", 5, 60),
+    ]},
     {"id": "mesh", "title": "Mesh data (CoreScope, openHop, radio queries)", "prefix": "mesh", "fields": [
         F("corescope_url", "str", "CoreScope URL", "http://127.0.0.1:8090", "CoreScope (MeshCore network analyzer) API; no auth."),
         F("openhop_url", "str", "openHop URL", "http://127.0.0.1:8000",
@@ -191,6 +213,25 @@ SECTIONS = [
         F("request_min_interval_min", "float", "Min time between requested adverts (min)", 10,
           "When someone asks for an advert over the mesh. The Dashboard button ignores this.", 1, 1440),
     ]},
+    {"id": "repeater_alerts", "title": "New repeater alerts", "prefix": "repeater_alerts",
+     "help": "Posts on a channel when CoreScope shows repeaters near a place that weren't there before. The first "
+             "check only learns what's already there. It posts only when that channel is in live mode (shadow mode "
+             "just logs what it would say), and the caps below keep it from spamming the channel.",
+     "fields": [
+        F("enabled", "bool", "Enabled", False, "Check CoreScope for new repeaters and announce them."),
+        F("channel", "str", "Channel", "", "Name of a configured channel to post on, exactly as on the Channels tab."),
+        F("location", "str", "Centre location", "", "ZIP code, 'City, ST' or place name the radius is measured from."),
+        F("radius_mi", "float", "Radius (mi)", 150, "Only repeaters with a position within this distance count.",
+          5, 1000),
+        F("check_every_min", "float", "Check every (min)", 30, "How often CoreScope is checked. Nothing is transmitted "
+          "unless there's something to announce.", 5, 1440),
+        F("min_gap_h", "float", "Min time between posts (h)", 6,
+          "Repeaters found sooner are held and announced together in the next post.", 0, 168),
+        F("max_per_day", "int", "Max posts per day", 3, "Most alert posts in any 24 hours.", 1, 24),
+        F("max_listed", "int", "Repeaters named per post", 5,
+          "The rest are counted as '+N more'. Fewer are named if the post would not fit in the channel's max parts.",
+          1, 20),
+    ]},
     {"id": "features", "title": "Feature requests", "prefix": "features", "fields": [
         F("issue_url", "str", "New issue URL", "https://github.com/Bgilsing/meshbot/issues/new",
           "Where \"Submit\" on the Features tab opens a pre-filled issue. It carries only the request, never "
@@ -203,6 +244,9 @@ SECTIONS = [
           "Title of the public feature list (served on PUBLIC_PORT, see README). Blank = '<bot name> feature "
           "requests'."),
         F("public_intro", "str", "Public page intro", "", "One line under the title. Blank = a default."),
+        F("public_capabilities_intro", "str", "Public page: how to reach the bot", "",
+          "One line under 'What <bot> can do' on the public page. Blank = a default (DM it, or say its name "
+          "on a channel)."),
         F("public_details", "bool", "Show details publicly", False,
           "Off = the public page shows only titles, status and ask counts. The model writes the details from "
           "what people said, so check them before turning this on. Who asked, where, and your notes are never "
@@ -210,6 +254,19 @@ SECTIONS = [
         F("notify_followers", "bool", "DM followers on status change", True,
           "People can say 'follow #N' to get a direct message when you change that request's status. DMs only go "
           "out while Direct messages are live; otherwise they're logged."),
+    ]},
+    {"id": "tips", "title": "Tips & discoverability", "prefix": "tips", "fields": [
+        F("enabled", "bool", "Tips", True,
+          "Add one short tip to the end of a reply now and then (only in spare bytes of the last packet, never "
+          "an extra packet). Also switches the first-contact hint and the channel tip."),
+        F("interval_days", "int", "Same tip again after (days)", 7, "How often the same person may see the same tip",
+          1, 90),
+        F("first_contact_hint", "bool", "First-contact hint", True,
+          "The first DM reply to someone new ends with \"Say 'help' to see what I can do.\" when it fits."),
+        F("channel", "str", "Channel for a periodic tip", "",
+          "The only unsolicited traffic: post a short 'say help' line with a rotating tip on this channel. "
+          "Blank = off. Only posts while that channel is live."),
+        F("channel_interval_h", "int", "Channel tip every (h)", 168, "", 24, 720),
     ]},
     {"id": "home_assistant", "title": "Home Assistant (LiteLLM MCP)", "prefix": "home_assistant", "fields": [
         F("mcp_server", "str", "MCP server name", "",

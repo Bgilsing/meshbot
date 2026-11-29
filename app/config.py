@@ -48,7 +48,8 @@ def atomic_write(path: Path, text: str) -> None:
 class Secrets:
     """Secrets set from the web UI, in data/secrets.json (mode 600). Values never leave the server.
 
-    Keys: "llm_api_key", "openhop_api_key", "guest_passwords" ("Name=password" lines), "web_password_hash",
+    Keys: "llm_api_key", "openhop_api_key", "qrz_username"/"qrz_password", "repeaterbook_token",
+    "guest_passwords" ("Name=password" lines), "web_password_hash",
     "channel:<channel name>" (32 hex chars).
     """
 
@@ -336,6 +337,10 @@ def validate(data: dict) -> None:
         for k in CHANNEL_KEYS:
             if ch.get(k) is not None:
                 coerce(channel_field(k), ch[k])
+    ra = data.get("repeater_alerts") or {}
+    ra_chan = str(ra.get("channel") or "").strip() if isinstance(ra, dict) else ""
+    if isinstance(ra, dict) and ra.get("enabled") and ra_chan and ra_chan.lower() not in names:
+        raise ValueError(f"New repeater alerts: channel {ra_chan} is not a configured channel")
 
 
 def dm_name(sender: str) -> str:

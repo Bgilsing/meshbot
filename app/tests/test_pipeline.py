@@ -17,6 +17,7 @@ CFG = {
                  "part_gap_s": 0.01, "cooldown_s": 0, "max_replies_per_hour": 20, "per_sender_per_hour": 2,
                  "history": 30, "history_max_age_h": 12},
     "ignore_senders": ["Porchlight"],
+    "tips": {"enabled": False},  # tests that want tips turn them on (test_discover)
     "channels": [{"name": "#testbot", "slot": 1}, {"name": "#quiet", "slot": 2, "mode": "shadow"}],
 }
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 from collections import defaultdict, deque
@@ -11,15 +12,19 @@ from datetime import datetime
 
 import httpx
 
+from . import geo
 from .brain import Brain, Decision
-from .compress import blen, clean, cut_bytes, fit, paginate, part_budget
+from .callsign import callsign_in
+from .compress import blen, clean, cut_bytes, decorate, fit, paginate, part_budget
+from . import engagement as E
 from . import tools as T
 from .config import DATA, Config, atomic_write, bootstrap, dm_name, is_dm, load_prompt
 from .features import CLOSED, FeatureList, asks
 from .history import History, Msg
 from .profiles import ProfileStore, describe
+from . import resources as R
 from .mesh import Incoming, Mesh
-from .meshdata import MeshTools
+from .meshdata import MeshTools, ago as ago_text
 from .public import GROUPS
 
 log = logging.getLogger("meshbot")
@@ -27,6 +32,15 @@ log = logging.getLogger("meshbot")
 DECISIONS = DATA / "decisions.jsonl"
 STATE = DATA / "state.json"  # small runtime state that survives restarts (last advert)
 PAGES_TTL = 1800  # unsent pages of a long answer are dropped after this many seconds without a "more"
+RA_MAX_SEEN, RA_MAX_PENDING = 5000, 50  # repeater alerts: keys remembered / held for the next post
+
+
+def bearing(a: tuple[float, float], b: tuple[float, float]) -> str:
+    """Compass point (N, NE...) from a to b."""
+    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    y = math.sin(lo2 - lo1) * math.cos(la2)
+    x = math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(lo2 - lo1)
+    return T._compass(math.degrees(math.atan2(y, x)))
 
 
 def more_request(text: str, bot_name: str) -> int | None:
@@ -38,6 +52,12 @@ def more_request(text: str, bot_name: str) -> int | None:
     if not m:
         return None
     return int(m.group(1)) if m.group(1) else 0
+
+
+def help_request(text: str, bot_name: str) -> bool:
+    """True when the message only asks what the bot can do: "help", "@Bot commands", "Bot: ?", "what can you do"."""
+    t = re.sub(r"^@?\[?" + re.escape(bot_name.lower()) + r"\]?[\s:,]*", "", (text or "").strip().lower())
+    return bool(re.fullmatch(r"(?:[/!]?(?:help|commands|menu)(?: please)?|what can you do|\?)[\s.!?]*", t))
 
 
 def status_label(status: str) -> str:
@@ -90,7 +110,12 @@ class Bot:
         self.profiles = ProfileStore(DATA / "profiles.json")
         self.brain.profile_hook = self.profile_tool
         self.brain.follow_hook = self.follow_feature
+        self.resources = R.STORE = R.ResourceList(DATA / "resources.json")  # hamtools resources reads R.STORE
         self.notify_tasks: set[asyncio.Task] = set()       # follower DMs in flight (kept so they aren't GC'd)
+        self.ra_last: dict = {}                            # last repeater alert check summary (Dashboard)
+        self._ra_err = ""                                  # last repeater alert loop error (logged once)
+        self._ra_lock = asyncio.Lock()
+        self.engagement = E.Engagement(DATA / "engagement.json")
 
     # ---------- small persistent state ----------
     def _load_state(self) -> dict:
@@ -139,6 +164,9 @@ class Bot:
         if page is not None:  # "more": send the next held page, no model call
             asyncio.create_task(self.next_page(name, m, page))
             return
+        if ch.get("help_command", True) and help_request(inc.text, self.cfg.bot_name):
+            asyncio.create_task(self.help_reply(name, m))  # the list of what it can do, no model call
+            return
         self.timers[name] = asyncio.create_task(self._debounce(name, self.gen[name], float(ch["debounce_s"])))
 
     async def _debounce(self, name: str, gen: int, delay: float) -> None:
@@ -180,28 +208,97 @@ class Bot:
             finally:
                 self._log_decision(rec, trigger.id)
 
-    async def fit_reply(self, ch: dict, parts: list[str], more: list[str] | None = None) -> dict:
+    async def fit_reply(self, ch: dict, parts: list[str], more: list[str] | None = None, sender: str = "") -> dict:
         """Fit model output to packets, with one shorten re-ask if it overflows. When the model handed over a
         long answer (`more`) and paging is on, it is split into pages instead: out["pages"] holds them all and
-        out["parts"] the first."""
+        out["parts"] the first. A ham `sender` gets the sign-off on the very last packet; room is kept for it.
+        out["_last"] is for add_tip() and is popped before logging."""
         bot, ptb, maxp = self.cfg.bot_name, int(ch["packet_text_bytes"]), int(ch["max_parts"])
         out: dict = {}
         prefix = not ch.get("dm")
+        signoff = self.signoff(ch, sender, parts + (more or []))
+        res = blen(signoff)
         npages = int(ch.get("more_pages") or 0)
-        if npages >= 2 and (more or fit(parts, bot, ptb, maxp, allow_truncate=False, prefix=prefix).overflow):
+        if npages >= 2 and (more or fit(parts, bot, ptb, maxp, False, prefix, res).overflow):
             # Extra detail, or an answer that's too long: number it over the whole answer and hold the rest
             # for "more" rather than shortening it (the model puts the most relevant facts first).
-            pages = paginate(parts + (more or []), bot, ptb, maxp, npages, prefix=prefix)
+            pages = paginate(parts + (more or []), bot, ptb, maxp, npages, prefix=prefix, reserve=res)
             if len(pages) > 1:
-                return {"parts": pages[0], "pages": pages, "resplit": True, "truncated": False}
+                return self._sign({"parts": pages[0], "pages": pages, "resplit": True, "truncated": False}, signoff)
         parts = parts + (more or [])
-        f = fit(parts, bot, ptb, maxp, allow_truncate=False, prefix=prefix)
+        f = fit(parts, bot, ptb, maxp, allow_truncate=False, prefix=prefix, reserve=res)
         if f.overflow:
             shorter = await self.brain.shorten(parts, ch)
             out["shortened"] = shorter
-            f = fit(shorter or parts, bot, ptb, maxp, allow_truncate=True, prefix=prefix)
+            f = fit(shorter or parts, bot, ptb, maxp, allow_truncate=True, prefix=prefix, reserve=res)
         out.update({"parts": f.parts, "resplit": f.resplit, "truncated": f.truncated})
+        return self._sign(out, signoff)
+
+    def signoff(self, ch: dict, sender: str, parts: list[str]) -> str:
+        """The ham sign-off (",73") for a sender whose name holds a callsign, or "". Never doubled, never big."""
+        text = str(self.cfg.value("signoff_text") or "").strip()
+        if not text or not ch.get("ham_signoff", True) or not callsign_in(sender):
+            return ""
+        if re.search(r"(?:^|\W)73\W*$", " ".join(parts).strip()):
+            return ""
+        text = (" " + text) if text[0].isalnum() else text  # "73 de X" reads as its own words
+        room = part_budget(int(ch["packet_text_bytes"]), self.cfg.bot_name, 1, not ch.get("dm"))
+        return text if blen(text) * 4 <= room else ""
+
+    @staticmethod
+    def _sign(out: dict, signoff: str) -> dict:
+        """Put the sign-off on the last packet of the last batch (room was kept for it)."""
+        batches = out.get("pages") or [out["parts"]]
+        final = batches[-1]
+        if not final:
+            return out
+        marked = sum(len(b) for b in batches) > 1
+        out["_last"] = (final[-1], marked, signoff)
+        if signoff:
+            final[-1] = decorate(final[-1], marked, signoff=signoff)
+            out["signoff"] = signoff
         return out
+
+    def add_tip(self, ch: dict, out: dict, tip: str) -> bool:
+        """Add a tip to the reply's last packet before the sign-off, only if it fits. Not on paged replies."""
+        last = out.get("_last")
+        if not last or not tip or out.get("pages"):
+            return False
+        new = decorate(last[0], last[1], tip, last[2])
+        if blen(new) > part_budget(int(ch["packet_text_bytes"]), self.cfg.bot_name, 1, not ch.get("dm")):
+            return False
+        out["parts"][-1] = new
+        return True
+
+    def tools_here(self, ch: dict) -> list[str]:
+        """Tool names on in this conversation, plus "help" when the help command is."""
+        names = T.enabled_tools({**ch, "_follow_features": bool(self.cfg.value("features.notify_followers"))})
+        return names + (["help"] if ch.get("help_command", True) else [])
+
+    def plan_tip(self, ch: dict, sender: str, out: dict, used: set) -> str:
+        """Add the first-contact hint or one contextual tip when due and it fits. Returns its id or ""."""
+        if not self.cfg.value("tips.enabled") or not sender or out.get("pages"):
+            return ""
+        if (ch.get("dm") and self.cfg.value("tips.first_contact_hint") and ch.get("help_command", True)
+                and not self.engagement.met(sender)):
+            return "first_contact" if self.add_tip(ch, out, E.FIRST_CONTACT) else ""
+        ctx = {"used": used, "dm": bool(ch.get("dm")), "callsign": bool(callsign_in(sender)),
+               "has_profile": bool(self.profiles.get(sender)), "tools": set(self.tools_here(ch)),
+               "dm_tools": set(self.tools_here(self.cfg.dm_profile(sender)))}
+        interval = float(self.cfg.value("tips.interval_days")) * 86400
+        for tip in E.candidates(ctx):
+            if self.engagement.due(sender, tip["id"], interval) and self.add_tip(ch, out, tip["text"]):
+                return tip["id"]
+        return ""
+
+    def _engaged(self, ch: dict, sender: str, out: dict) -> None:
+        """After a reply went out: remember the DM contact and the tip shown."""
+        if out.get("outcome") != "sent" or not sender:
+            return
+        if ch.get("dm"):
+            self.engagement.meet(sender)
+        if out.get("tip"):  # the first-contact hint is the 'help' tip's job done
+            self.engagement.shown(sender, "help" if out["tip"] == "first_contact" else out["tip"])
 
     async def _act(self, name: str, ch: dict, gen: int, trigger: Msg, d: Decision) -> dict:
         if d.error:
@@ -214,14 +311,62 @@ class Bot:
             log.info("[%s] newer messages arrived while thinking; re-evaluating", name)
             return {"outcome": "superseded"}
 
-        out = await self.fit_reply(ch, d.parts, d.more)
+        out = await self.fit_reply(ch, d.parts, d.more, trigger.sender)
+        tip = self.plan_tip(ch, trigger.sender, out, {s.get("tool") for s in d.searches if isinstance(s, dict)})
+        if tip:
+            out["tip"] = tip
+        out.pop("_last", None)
+        self._hold_pages(name, out)
+        out = await self._deliver(name, ch, trigger, out, d.reason)
+        self._engaged(ch, trigger.sender, out)
+        return out
+
+    def _hold_pages(self, name: str, out: dict) -> None:
         pages = out.pop("pages", None)
         if pages:
             self.pages[name] = {"pages": pages, "next": 1, "ts": time.time()}
             out["later_pages"] = pages[1:]
         else:
             self.pages.pop(name, None)  # a new answer replaces an older long one
-        return await self._deliver(name, ch, trigger, out, d.reason)
+
+    def help_text(self, ch: dict, sender: str) -> str:
+        """What 'help' answers: the capabilities here, the hamtools hint for hams, the public page link."""
+        caps = T.capabilities({**ch, "_follow_features": bool(self.cfg.value("features.notify_followers"))})
+        text = ("I can: " + "; ".join(caps) + ".") if caps else "I can answer questions from what I know."
+        if "hamtools" in self.tools_here(ch) and callsign_in(sender):
+            text += " Hams: ask for hamtools."
+        base = str(self.cfg.value("features.public_url") or "").strip().rstrip("/")
+        if base:
+            text += f" More: {base}/#can"
+        return text
+
+    async def help_reply(self, name: str, trigger: Msg) -> None:
+        """Answer 'help' from settings alone (no model call), paged like a long answer."""
+        async with self.locks[name]:
+            self.cfg.reload()
+            ch = self.conversation(name)
+            if not ch:
+                return
+            text = self.help_text(ch, trigger.sender)
+            npages = int(ch.get("more_pages") or 0)
+            signoff = self.signoff(ch, trigger.sender, [text])
+            pages = paginate([text], self.cfg.bot_name, int(ch["packet_text_bytes"]), int(ch["max_parts"]),
+                             npages if npages >= 2 else 1, prefix=not ch.get("dm"), reserve=blen(signoff))
+            out = self._sign({"parts": pages[0], **({"pages": pages} if len(pages) > 1 else {})}, signoff)
+            out.pop("_last", None)
+            self._hold_pages(name, out)
+            reason = "help (no model call)"
+            rec = {"time": datetime.now().astimezone().isoformat(timespec="seconds"), "channel": name,
+                   "mode": ch.get("mode"), "eagerness": ch.get("eagerness"), "model": "", "fallback": False,
+                   "attempts": [], "trigger": {"id": trigger.id, "sender": trigger.sender, "text": trigger.text},
+                   "thread": [msg_dict(trigger)], "respond": True, "reason": reason, "parts_raw": [text], "raw": "",
+                   "latency_s": 0, "usage": {}, "error": None, "searches": [], "help": True}
+            try:
+                out = await self._deliver(name, ch, trigger, out, reason)
+                self._engaged(ch, trigger.sender, out)
+                rec.update(out)
+            finally:
+                self._log_decision(rec, trigger.id)
 
     def _page_wanted(self, name: str, text: str) -> int | None:
         """Index of the held page a "more" message asks for, or None (then the model handles the message)."""
@@ -329,7 +474,8 @@ class Bot:
                "latency_s": d.latency_s, "usage": d.usage, "error": d.error, "system": d.system, "user": d.user,
                "searches": d.searches, "model": d.model, "fallback": d.fallback, "attempts": d.attempts}
         if d.respond and not d.error:
-            res.update(await self.fit_reply(ch, d.parts, d.more))
+            res.update(await self.fit_reply(ch, d.parts, d.more, asker or ""))
+            res.pop("_last", None)
             if res.get("pages"):
                 res["later_pages"] = res.pop("pages")[1:]
             res["bytes"] = [blen(p if ch.get("dm") else f"{self.cfg.bot_name}: {p}") for p in res["parts"]]
@@ -634,6 +780,189 @@ class Bot:
                 log.debug("scheduled advert skipped: %s", e)
             await asyncio.sleep(300)
 
+    # ---------- new repeater alerts ----------
+    def _ra_state(self) -> dict:
+        st = self.state.setdefault("repeater_alerts", {})
+        for k, v in (("seen", []), ("pending", []), ("last_post", 0), ("posts_today", []), ("seeded", False)):
+            st.setdefault(k, v)
+        return st
+
+    def repeater_alert_text(self, ch: dict, entries: list[dict], radius: float, label: str, max_listed: int,
+                            now: float) -> list[str]:
+        """Packets announcing `entries` (nearest first), naming as many as fit in the channel's max_parts."""
+        bot, ptb, maxp = self.cfg.bot_name, int(ch["packet_text_bytes"]), int(ch["max_parts"])
+        head = f"New repeater{'s' if len(entries) > 1 else ''} within {radius:g} mi of {label}: "
+
+        def item(e: dict) -> str:
+            seen = f", first seen {ago_text(e['first_seen'], now)}" if e.get("first_seen") else ""
+            return f"{e['name']} ({round(e['dist'])} mi {e['dir']}{seen})"
+
+        def text(k: int) -> str:
+            rest = len(entries) - k
+            return head + "; ".join(item(e) for e in entries[:k]) + (f" +{rest} more" if rest else "")
+        for k in range(min(max_listed, len(entries)), 0, -1):
+            f = fit([text(k)], bot, ptb, maxp, allow_truncate=False)
+            if not f.overflow:
+                return f.parts
+        return fit([text(1)], bot, ptb, maxp, allow_truncate=True).parts
+
+    async def check_new_repeaters(self, now: float | None = None) -> dict:
+        """Look for repeaters near repeater_alerts.location that weren't there before and announce them on the
+        alert channel, within the caps. Shadow mode and the kill switch only log. Returns a summary."""
+        async with self._ra_lock:
+            return await self._check_new_repeaters(now or time.time())
+
+    async def _check_new_repeaters(self, now: float) -> dict:
+        self.cfg.reload()
+        c = self.cfg.section("repeater_alerts")
+        name, place, radius = str(c["channel"]).strip(), str(c["location"]).strip(), float(c["radius_mi"])
+        if not c["enabled"] or not name or not place:
+            raise ValueError("repeater alerts need to be enabled, with a channel and a location set")
+        lat, lon, label = await geo.locate(self.meshtools.client, place)
+        found: dict[str, dict] = {}
+        nodes = await self.meshtools.nodes()
+        for n in nodes:
+            pk = n.get("public_key")
+            if n.get("role") != "repeater" or not pk:
+                continue
+            try:
+                p = (float(n["lat"]), float(n["lon"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if p == (0.0, 0.0) or not (-90 <= p[0] <= 90 and -180 <= p[1] <= 180):
+                continue
+            if geo.distance_mi((lat, lon), p) <= radius:
+                found[pk] = {"key": pk, "name": str(n.get("name") or pk[:8]), "lat": p[0], "lon": p[1],
+                             "first_seen": n.get("first_seen")}
+        st = self._ra_state()
+        seen = set(st["seen"])
+        centre = f"{place.lower()}|{radius:g}"
+        out = {"checked": len(nodes), "in_radius": len(found), "new": 0, "pending": len(st["pending"]),
+               "posted": False, "text": ""}
+        if not st["seeded"] or st.get("centre") != centre:
+            # First run, or the area changed: what's there already counts as known and nothing is posted.
+            st["seen"] = (st["seen"] + [k for k in found if k not in seen])[-RA_MAX_SEEN:]
+            st.update(seeded=True, centre=centre, pending=[e for e in st["pending"] if e["key"] in found])
+            log.info("repeater alerts: seeded %d repeaters within %g mi of %s", len(found), radius, label)
+            return self._ra_done({**out, "pending": len(st["pending"]), "note": "seeded"})
+        new = [e for k, e in found.items() if k not in seen]
+        st["seen"] = (st["seen"] + [e["key"] for e in new])[-RA_MAX_SEEN:]
+        held = {e["key"]: found.get(e["key"], e) for e in st["pending"]}  # refresh what's still on the map
+        held.update({e["key"]: e for e in new})
+        st["pending"] = list(held.values())[-RA_MAX_PENDING:]
+        st["posts_today"] = [t for t in st["posts_today"] if now - t < 86400]
+        out.update(new=len(new), pending=len(st["pending"]))
+        if new:
+            log.info("repeater alerts: %d new: %s", len(new), ", ".join(e["name"] for e in new))
+        ch = self.cfg.channel_by_name(name)
+        if not st["pending"]:
+            return self._ra_done(out)
+        if not ch:
+            return self._ra_done({**out, "note": f"channel {name} is not configured"})
+        if now - float(st["last_post"] or 0) < float(c["min_gap_h"]) * 3600:
+            return self._ra_done({**out, "note": "waiting for the minimum gap"})
+        if len(st["posts_today"]) >= int(c["max_per_day"]):
+            return self._ra_done({**out, "note": "daily cap reached"})
+        here = (lat, lon)
+        entries = sorted(({**e, "dist": geo.distance_mi(here, (e["lat"], e["lon"])),
+                           "dir": bearing(here, (e["lat"], e["lon"]))} for e in st["pending"]), key=lambda e: e["dist"])
+        parts = self.repeater_alert_text(ch, entries, radius, label, int(c["max_listed"]), now)
+        out["text"] = " | ".join(parts)
+        if ch.get("mode") != "live" or not self.cfg.enabled:
+            why = "SHADOW" if ch.get("mode") != "live" else "DISABLED"
+            log.info("[%s] %s would post: %s", name, why, out["text"])
+            return self._ra_done({**out, "note": why.lower()})
+        self.sent.append((time.time(), name, ""))  # counts toward the channel's hourly cap and stats
+        sent = await self._transmit(name, ch, parts)
+        if sent != len(parts):
+            log.warning("[%s] repeater alert not fully sent (%d/%d parts)", name, sent, len(parts))
+            return self._ra_done({**out, "note": "send failed"})
+        st.update(last_post=now, posts_today=st["posts_today"] + [now], pending=[])
+        return self._ra_done({**out, "pending": 0, "posted": True})
+
+    def repeater_alert_status(self) -> dict:
+        st = self.state.get("repeater_alerts") or {}
+        return {"enabled": bool(self.cfg.value("repeater_alerts.enabled")),
+                "channel": str(self.cfg.value("repeater_alerts.channel") or ""),
+                "last_post": st.get("last_post") or None, "pending": len(st.get("pending") or []),
+                "seeded": bool(st.get("seeded")), "last_check": self.ra_last or None, "error": self._ra_err or None}
+
+    def _ra_done(self, out: dict) -> dict:
+        self._save_state()
+        self.ra_last = {**out, "ts": time.time()}
+        return out
+
+    async def repeater_alert_loop(self) -> None:
+        """Every repeater_alerts.check_every_min, look for new repeaters near the alert location."""
+        await asyncio.sleep(60)  # let the companion connect
+        while True:
+            try:
+                self.cfg.reload()
+                c = self.cfg.section("repeater_alerts")
+                if c["enabled"] and str(c["channel"]).strip() and str(c["location"]).strip():
+                    await self.check_new_repeaters()
+                self._ra_err = ""
+            except Exception as e:
+                msg = f"{type(e).__name__}: {e}"
+                if msg != self._ra_err:
+                    log.warning("repeater alert check failed: %s", msg)
+                self._ra_err = msg
+            try:
+                every = float(self.cfg.value("repeater_alerts.check_every_min"))
+            except (TypeError, ValueError):
+                every = 30
+            await asyncio.sleep(max(5.0, every) * 60)
+
+    def channel_tip(self, ch: dict) -> str:
+        """The periodic channel post: how to get help, plus the next tip in rotation, in one packet."""
+        bot = self.cfg.bot_name
+        room = part_budget(int(ch["packet_text_bytes"]), bot, 1)
+        pool = E.channel_pool(set(self.tools_here(ch)), set(self.tools_here(self.cfg.dm_profile("x"))))
+        head = f"I'm {bot}: say '{bot} help' to see what I can do." if ch.get("help_command", True) else ""
+        if pool:
+            tip = pool[int(self.state.get("channel_tip_index") or 0) % len(pool)]["text"].removeprefix("Tip: ")
+            full = (head + " Today's tip: " if head else "Tip: ") + tip
+            if blen(full) <= room:
+                return full
+        return head if blen(head) <= room else ""
+
+    async def post_tip(self) -> str:
+        """Post the channel tip when due (tips.channel, every tips.channel_interval_h). Returns the text or ""."""
+        self.cfg.reload()
+        name = str(self.cfg.value("tips.channel") or "").strip()
+        ch = self.cfg.channel_by_name(name) if name and self.cfg.value("tips.enabled") else None
+        if not ch or ch.get("mode") == "off":
+            return ""
+        now = time.time()
+        every = float(self.cfg.value("tips.channel_interval_h")) * 3600
+        if now - float(self.state.get("last_channel_tip") or 0) < every:
+            return ""
+        live = ch.get("mode") == "live" and self.cfg.enabled
+        if live and not self.mesh.connected:
+            return ""
+        text = self.channel_tip(ch)
+        if not text:
+            return ""
+        self.state.update(last_channel_tip=now, channel_tip_index=int(self.state.get("channel_tip_index") or 0) + 1)
+        self._save_state()
+        if not live:
+            why = "SHADOW" if ch.get("mode") != "live" else "DISABLED"
+            log.info("[%s] %s would post tip: %s", ch["name"], why, text)
+            return text
+        self.sent.append((now, ch["name"], ""))  # counts toward the channel's hourly cap and stats
+        await self._transmit(ch["name"], ch, [text])
+        return text
+
+    async def tip_loop(self) -> None:
+        """The opt-in periodic channel tip; the last post time and rotation are kept in state.json."""
+        await asyncio.sleep(60)  # let the companion connect
+        while True:
+            try:
+                await self.post_tip()
+            except Exception as e:
+                log.debug("channel tip skipped: %s", e)
+            await asyncio.sleep(300)
+
     def model_health(self) -> list[dict]:
         """Every model any channel uses (primary/fallback), with failover state."""
         seen: dict[str, dict] = {}
@@ -690,8 +1019,12 @@ class Bot:
                        "flood": bool(self.cfg.value("advert.flood")),
                        "recent": [{"ts": a[0], "source": a[1], "flood": a[2], "error": a[3]}
                                   for a in list(self.adverts)[-5:]]},
+            "repeater_alerts": self.repeater_alert_status(),
             "features": {"new": self.features.open_count()},
             "profiles": self.profiles.count(),
+            "resources": self.resources.count(),
+            "tips": {"channel": str(self.cfg.value("tips.channel") or ""), "people": self.engagement.count(),
+                     "last_channel_tip": self.state.get("last_channel_tip")},
             "last_24h": self.history.counts(now - 86400),
         }
 
@@ -718,7 +1051,9 @@ class Bot:
         log.info("meshbot starting as '%s'", self.cfg.bot_name)
         await start_web(self)
         await start_public(self)
-        await asyncio.gather(self.mesh.run(), self.heartbeat(), self.prune(), self.advert_loop())
+        await asyncio.gather(self.mesh.run(), self.heartbeat(), self.prune(), self.advert_loop(),
+                             self.repeater_alert_loop(),
+                             self.tip_loop())
 
 
 def main() -> None:
