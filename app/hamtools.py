@@ -11,6 +11,8 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
+from . import geo
+from . import resources as R
 from . import tools as T
 
 log = logging.getLogger("meshbot.hamtools")
@@ -160,11 +162,52 @@ async def hf_conditions(client, location: str, ctx: dict) -> tuple[str, dict]:
     return "\n".join(lines), meta
 
 
+# ---------- resources: operator-curated local entries + nearest NOAA Weather Radio transmitters ----------
+KIND_LABELS = {"ares": "ARES", "skywarn": "SkyWarn", "net": "Nets", "club": "Clubs", "emcomm": "EmComm",
+               "other": "Other"}
+NWR_MAX_MI = 150
+
+
+async def resources(client, location: str, ctx: dict) -> tuple[str, dict]:
+    """Curated resources whose area covers the place, grouped by kind, then the 3 nearest NWR transmitters.
+    ctx may carry 'resources' (a ResourceList) and 'nwr_path' for tests; otherwise the bot's list (R.STORE)."""
+    if not location:
+        raise T.ToolError("no location given: ask for a ZIP or place (or they can save one in their profile)")
+    lat, lon, label = await geo.locate(client, location)
+    store = ctx.get("resources") or R.STORE
+    near = store.near(lat, lon) if store else []
+    lines, kinds = [], []
+    for k, name in KIND_LABELS.items():
+        got = [i for i in near if i.get("kind") == k]
+        if got:
+            kinds.append(k)
+            lines.append(f"{name}: " + "; ".join(f"{i['name']} - {i['text']}" for i in got) + ".")
+    if not near:
+        lines.append(f"No curated local resources near {label}.")
+    missing = [KIND_LABELS[k] for k in ("ares", "skywarn") if k not in kinds]
+    if missing:
+        lines.append(f"No curated {'/'.join(missing)} info for this area.")
+    nwr = [r for r in R.nwr_near(lat, lon, 3, ctx.get("nwr_path")) if r["distance_mi"] <= NWR_MAX_MI]
+    if nwr:
+        lines.append("NOAA Weather Radio: " + "; ".join(
+            f"{r['call']} {r['freq_mhz']:.3f} {r['site']} {r['distance_mi']:.0f}mi"
+            + (f" ({r['status']})" if r.get("status") not in ("normal", "") else "") for r in nwr) + ".")
+    else:
+        lines.append(f"No NOAA Weather Radio transmitter within {NWR_MAX_MI} mi.")
+    meta = {"topic": "resources", "label": label, "curated": len(near), "nwr": len(nwr), "curated_kinds": kinds,
+            "nwr_calls": [r["call"] for r in nwr]}
+    return "\n".join(lines), meta
+
+
 # ---------- registry ----------
 TOPICS = {"hf": hf_conditions}
 TOPIC_DESC = {"hf": "HF band conditions now (best bands for day/night), solar flux, sunspots, K and A index, "
                     "X-ray, noise"}
 TOPIC_HELP = {"hf": "HF band and propagation conditions ('hamtools hf')"}
+TOPICS["resources"] = resources
+TOPIC_DESC["resources"] = ("Local ham/emergency resources near a ZIP or place: ARES, SkyWarn, nets, clubs (curated by "
+                           "the operator) and the nearest NOAA Weather Radio transmitters")
+TOPIC_HELP["resources"] = "ARES, SkyWarn and NOAA Weather Radio near a ZIP ('hamtools resources 62701')"
 
 
 async def hamtools(client, topic: str, location: str, ctx: dict) -> tuple[str, dict]:

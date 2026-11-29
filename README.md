@@ -32,7 +32,8 @@ LoRa radio <-> openHop repeater --(companion protocol, TCP 127.0.0.1:5070)--> me
   - web search (via a LiteLLM MCP server such as Brave) plus reading pages
   - weather (Open-Meteo, plus US NWS alerts)
   - amateur callsign lookup: first name, last initial and city/state only (QRZ, or free US FCC data)
-  - ham radio tools (`hamtools`): HF band and propagation conditions (HamQSL + NOAA SWPC), more topics coming
+  - ham radio tools (`hamtools`): HF band and propagation conditions (HamQSL + NOAA SWPC), local ARES/SkyWarn/net
+    resources and the nearest NOAA Weather Radio transmitters, more topics coming
   - mesh data: nodes, last heard, hops, neighbors and network activity, from
     [CoreScope](https://github.com/kpa-clawbot/corescope) and openHop
   - radio queries: guest login to a repeater for its neighbors or status, and live path discovery
@@ -95,6 +96,7 @@ the companion on its own.
 - `data/state.json`: when the last advert went out.
 - `data/features.json`: feature requests logged by the bot.
 - `data/profiles.json`: user profiles (what people asked the bot to remember about them).
+- `data/resources.json`: local ham and emergency resources (ARES, SkyWarn, nets...) from the Resources tab.
 - `.env`: host settings, plus optional `LITELLM_API_KEY`, `OPENHOP_API_KEY`, `WEB_PASSWORD` and `secret_env`
   values. Anything set in the UI wins.
 - `app/schema.py`: every setting, declared once. The UI forms and validation are generated from it, so adding a
@@ -221,7 +223,18 @@ a timeout to every message. "Test models" on the Dashboard ends a hold early.
   - Results are cached for 30 minutes (5 minutes when a source failed), so busy channels don't hammer the sources.
   - Senders with a callsign in their node name are treated as hams: when radio comes up, the model uses hamtools
     and mentions once per thread that they can ask for it. Others don't hear about it unprompted.
-  - More topics (e.g. nearby repeaters, ham resources) will join the same tool.
+  - `resources`: local ham and emergency resources near a ZIP or place (or the asker's saved location).
+    - **Curated list:** add ARES groups, SkyWarn, nets, clubs and EmComm info in the web UI's **Resources** tab. Each
+      entry has a kind, a name, a place (geocoded when saved), a radius in miles and a short text such as
+      "Mon 8pm 146.940- PL 100". Anyone asking about a point inside an entry's radius gets it, grouped by kind.
+      Stored in `data/resources.json`.
+    - **NOAA Weather Radio:** the 3 nearest in-service transmitters (call sign, frequency, site, distance) come from
+      `app/data/nwr.csv`, bundled with the code. It is built from the NWS NWR County Coverage Listing, the data
+      behind https://www.weather.gov/nwr/station_listing (`https://www.weather.gov/source/nwr/JS/ccl-data.js`).
+      Refresh it with `python3 scripts/update_nwr.py` (stdlib only) and rebuild the image.
+    - **Web-search fallback:** when no curated ARES or SkyWarn entry covers the area, the answer says so and the
+      model searches the web for them, telling the asker the result came from a search.
+  - More topics (e.g. nearby repeaters) will join the same tool.
 - **Mesh data** (`app/meshdata.py`): `mesh_node`, `mesh_nodes`, `mesh_overview`, `mesh_hops`, `repeater_status`,
   `repeater_neighbors`.
   - Sources: CoreScope's REST API (channel message text is never read), the companion's route and advert-path

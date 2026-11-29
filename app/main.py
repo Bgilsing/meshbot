@@ -18,6 +18,7 @@ from .config import DATA, Config, atomic_write, bootstrap, dm_name, is_dm, load_
 from .features import CLOSED, FeatureList, asks
 from .history import History, Msg
 from .profiles import ProfileStore, describe
+from . import resources as R
 from .mesh import Incoming, Mesh
 from .meshdata import MeshTools
 from .public import GROUPS
@@ -90,6 +91,7 @@ class Bot:
         self.profiles = ProfileStore(DATA / "profiles.json")
         self.brain.profile_hook = self.profile_tool
         self.brain.follow_hook = self.follow_feature
+        self.resources = R.STORE = R.ResourceList(DATA / "resources.json")  # hamtools resources reads R.STORE
         self.notify_tasks: set[asyncio.Task] = set()       # follower DMs in flight (kept so they aren't GC'd)
 
     # ---------- small persistent state ----------
@@ -692,6 +694,7 @@ class Bot:
                                   for a in list(self.adverts)[-5:]]},
             "features": {"new": self.features.open_count()},
             "profiles": self.profiles.count(),
+            "resources": self.resources.count(),
             "last_24h": self.history.counts(now - 86400),
         }
 
