@@ -112,3 +112,32 @@ def test_rules_mention_more():
     ch = {"name": "#x", "packet_text_bytes": 140, "max_parts": 3, "more_pages": 5}
     assert "reply 'more'" in runtime_rules("TestBot", ch)
     assert "more is always []" in runtime_rules("TestBot", {**ch, "more_pages": 0})
+
+
+def test_more_to_the_bot_with_nothing_held_gets_a_fixed_reply(tmp_path, monkeypatch):
+    brain = FakeBrain(lambda m: Decision(respond=True, reason="q", parts=["made-up story"]))
+    bot = make_bot(tmp_path, monkeypatch, brain, LIVE)
+
+    async def go():
+        await bot.on_message(msg("@[TestBot] more", sender="Bob"))
+        await asyncio.sleep(0.3)
+    asyncio.run(go())
+    assert brain.calls == [] and bot.mesh.sent[0][1].startswith("Nothing more held")
+
+
+def test_held_pages_survive_a_restart(tmp_path, monkeypatch):
+    brain = FakeBrain(lambda m: Decision(respond=True, reason="list", parts=["Repeaters heard today:"],
+                                         more=["; ".join(ITEMS)]))
+    bot = make_bot(tmp_path, monkeypatch, brain, LIVE)
+
+    async def ask():
+        await bot.on_message(msg("list all repeaters heard today"))
+        await asyncio.sleep(0.4)
+    asyncio.run(ask())
+    bot2 = make_bot(tmp_path, monkeypatch, FakeBrain(), LIVE)  # restarted
+
+    async def more():
+        await bot2.on_message(msg("more", sender="Bob"))
+        await asyncio.sleep(0.3)
+    asyncio.run(more())
+    assert bot2.mesh.sent and bot2.mesh.sent[0][1].rsplit(" ", 1)[-1].startswith("4/")

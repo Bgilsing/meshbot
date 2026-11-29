@@ -109,8 +109,11 @@ class Bot:
         self.logbuf: LogBuffer | None = None
         self.dm_keys: dict[str, str] = {}                  # "@Name" -> sender key prefix (where DM replies go)
         self.adverts: deque = deque(maxlen=10)             # (time, source, flood, error|None)
-        self.pages: dict[str, dict] = {}                   # name -> {"pages", "next", "ts"} of a long answer
         self.state = self._load_state()
+        # name -> {"pages", "next", "ts"} of a long answer; kept in state.json so a restart doesn't lose "more"
+        self.pages: dict[str, dict] = self.state.setdefault("pages", {})
+        for k in [k for k, p in self.pages.items() if time.time() - float(p.get("ts") or 0) > PAGES_TTL]:
+            self.pages.pop(k)
         self.brain.advert_hook = self.request_advert
         self.features = FeatureList(DATA / "features.json")
         self.brain.feature_hook = self.log_feature
@@ -169,8 +172,12 @@ class Bot:
         if old and not old.done():
             old.cancel()
         page = self._page_wanted(name, inc.text)
-        if page is not None:  # "more": send the next held page, no model call
+        if page is not None:  # "more" (from anyone): send the next held page, no model call
             asyncio.create_task(self.next_page(name, m, page))
+            return
+        if more_request(inc.text, self.cfg.bot_name) is not None and (
+                ch.get("dm") or self.cfg.bot_name.lower() in inc.text.lower()):
+            asyncio.create_task(self.nothing_more(name, m))  # say so plainly; the model would invent a reason
             return
         if ch.get("help_command", True) and help_request(inc.text, self.cfg.bot_name):
             asyncio.create_task(self.help_reply(name, m))  # the list of what it can do, no model call
@@ -340,8 +347,9 @@ class Bot:
         if pages:
             self.pages[name] = {"pages": pages, "next": 1, "ts": time.time()}
             out["later_pages"] = pages[1:]
-        else:
-            self.pages.pop(name, None)  # a new answer replaces an older long one
+        elif self.pages.pop(name, None) is None:  # a new answer replaces an older long one
+            return
+        self._save_state()
 
     def help_text(self, ch: dict, sender: str) -> str:
         """What 'help' answers: the capabilities here, the hamtools hint for hams, the public page link."""
@@ -403,6 +411,7 @@ class Bot:
             p["next"], p["ts"] = idx + 1, time.time()
             if p["next"] >= len(p["pages"]):
                 self.pages.pop(name, None)
+            self._save_state()
             total = len(p["pages"])
             reason = f"batch {idx + 1}/{total} on request (no model call)"
             rec = {"time": datetime.now().astimezone().isoformat(timespec="seconds"), "channel": name,
@@ -412,6 +421,26 @@ class Bot:
                    "latency_s": 0, "usage": {}, "error": None, "searches": [], "page": [idx + 1, total]}
             try:
                 rec.update(await self._deliver(name, ch, trigger, {"parts": list(p["pages"][idx])}, reason))
+            finally:
+                self._log_decision(rec, trigger.id)
+
+    async def nothing_more(self, name: str, trigger: Msg) -> None:
+        """A "more" to the bot with no long answer held: a fixed reply, no model call."""
+        async with self.locks[name]:
+            self.cfg.reload()
+            ch = self.conversation(name)
+            if not ch or ch.get("mode") == "off":
+                return
+            reason = "'more' with nothing held (no model call)"
+            text = (f"Nothing more held: the last answer was complete or is over {PAGES_TTL // 60} min old. "
+                    "Ask again for a fresh one.")
+            rec = {"time": datetime.now().astimezone().isoformat(timespec="seconds"), "channel": name,
+                   "mode": ch.get("mode"), "eagerness": ch.get("eagerness"), "model": "", "fallback": False,
+                   "attempts": [], "trigger": {"id": trigger.id, "sender": trigger.sender, "text": trigger.text},
+                   "thread": [msg_dict(trigger)], "respond": True, "reason": reason, "parts_raw": [], "raw": "",
+                   "latency_s": 0, "usage": {}, "error": None, "searches": []}
+            try:
+                rec.update(await self._deliver(name, ch, trigger, {"parts": [text]}, reason))
             finally:
                 self._log_decision(rec, trigger.id)
 

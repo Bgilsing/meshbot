@@ -190,7 +190,8 @@ def runtime_rules(bot_name: str, channel: dict, now: datetime | None = None, max
                  "(only the two of you see it).")
         eager = DM_RULE
     else:
-        where = f"Channel: {channel['name']}."
+        where = (f"Channel: {channel['name']}. Every message in this thread was said openly on this channel, none "
+                 "were direct messages, and your replies here go to the channel.")
         eager = EAGERNESS.get(str(channel.get("eagerness", "normal")), EAGERNESS["normal"])
     return (
         "## Runtime facts\n"
