@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 from collections import defaultdict, deque
@@ -11,6 +12,7 @@ from datetime import datetime
 
 import httpx
 
+from . import geo
 from .brain import Brain, Decision
 from .compress import blen, clean, cut_bytes, fit, paginate, part_budget
 from . import tools as T
@@ -19,7 +21,7 @@ from .features import CLOSED, FeatureList, asks
 from .history import History, Msg
 from .profiles import ProfileStore, describe
 from .mesh import Incoming, Mesh
-from .meshdata import MeshTools
+from .meshdata import MeshTools, ago as ago_text
 from .public import GROUPS
 
 log = logging.getLogger("meshbot")
@@ -27,6 +29,15 @@ log = logging.getLogger("meshbot")
 DECISIONS = DATA / "decisions.jsonl"
 STATE = DATA / "state.json"  # small runtime state that survives restarts (last advert)
 PAGES_TTL = 1800  # unsent pages of a long answer are dropped after this many seconds without a "more"
+RA_MAX_SEEN, RA_MAX_PENDING = 5000, 50  # repeater alerts: keys remembered / held for the next post
+
+
+def bearing(a: tuple[float, float], b: tuple[float, float]) -> str:
+    """Compass point (N, NE...) from a to b."""
+    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    y = math.sin(lo2 - lo1) * math.cos(la2)
+    x = math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(lo2 - lo1)
+    return T._compass(math.degrees(math.atan2(y, x)))
 
 
 def more_request(text: str, bot_name: str) -> int | None:
@@ -91,6 +102,9 @@ class Bot:
         self.brain.profile_hook = self.profile_tool
         self.brain.follow_hook = self.follow_feature
         self.notify_tasks: set[asyncio.Task] = set()       # follower DMs in flight (kept so they aren't GC'd)
+        self.ra_last: dict = {}                            # last repeater alert check summary (Dashboard)
+        self._ra_err = ""                                  # last repeater alert loop error (logged once)
+        self._ra_lock = asyncio.Lock()
 
     # ---------- small persistent state ----------
     def _load_state(self) -> dict:
@@ -634,6 +648,139 @@ class Bot:
                 log.debug("scheduled advert skipped: %s", e)
             await asyncio.sleep(300)
 
+    # ---------- new repeater alerts ----------
+    def _ra_state(self) -> dict:
+        st = self.state.setdefault("repeater_alerts", {})
+        for k, v in (("seen", []), ("pending", []), ("last_post", 0), ("posts_today", []), ("seeded", False)):
+            st.setdefault(k, v)
+        return st
+
+    def repeater_alert_text(self, ch: dict, entries: list[dict], radius: float, label: str, max_listed: int,
+                            now: float) -> list[str]:
+        """Packets announcing `entries` (nearest first), naming as many as fit in the channel's max_parts."""
+        bot, ptb, maxp = self.cfg.bot_name, int(ch["packet_text_bytes"]), int(ch["max_parts"])
+        head = f"New repeater{'s' if len(entries) > 1 else ''} within {radius:g} mi of {label}: "
+
+        def item(e: dict) -> str:
+            seen = f", first seen {ago_text(e['first_seen'], now)}" if e.get("first_seen") else ""
+            return f"{e['name']} ({round(e['dist'])} mi {e['dir']}{seen})"
+
+        def text(k: int) -> str:
+            rest = len(entries) - k
+            return head + "; ".join(item(e) for e in entries[:k]) + (f" +{rest} more" if rest else "")
+        for k in range(min(max_listed, len(entries)), 0, -1):
+            f = fit([text(k)], bot, ptb, maxp, allow_truncate=False)
+            if not f.overflow:
+                return f.parts
+        return fit([text(1)], bot, ptb, maxp, allow_truncate=True).parts
+
+    async def check_new_repeaters(self, now: float | None = None) -> dict:
+        """Look for repeaters near repeater_alerts.location that weren't there before and announce them on the
+        alert channel, within the caps. Shadow mode and the kill switch only log. Returns a summary."""
+        async with self._ra_lock:
+            return await self._check_new_repeaters(now or time.time())
+
+    async def _check_new_repeaters(self, now: float) -> dict:
+        self.cfg.reload()
+        c = self.cfg.section("repeater_alerts")
+        name, place, radius = str(c["channel"]).strip(), str(c["location"]).strip(), float(c["radius_mi"])
+        if not c["enabled"] or not name or not place:
+            raise ValueError("repeater alerts need to be enabled, with a channel and a location set")
+        lat, lon, label = await geo.locate(self.meshtools.client, place)
+        found: dict[str, dict] = {}
+        nodes = await self.meshtools.nodes()
+        for n in nodes:
+            pk = n.get("public_key")
+            if n.get("role") != "repeater" or not pk:
+                continue
+            try:
+                p = (float(n["lat"]), float(n["lon"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if p == (0.0, 0.0) or not (-90 <= p[0] <= 90 and -180 <= p[1] <= 180):
+                continue
+            if geo.distance_mi((lat, lon), p) <= radius:
+                found[pk] = {"key": pk, "name": str(n.get("name") or pk[:8]), "lat": p[0], "lon": p[1],
+                             "first_seen": n.get("first_seen")}
+        st = self._ra_state()
+        seen = set(st["seen"])
+        centre = f"{place.lower()}|{radius:g}"
+        out = {"checked": len(nodes), "in_radius": len(found), "new": 0, "pending": len(st["pending"]),
+               "posted": False, "text": ""}
+        if not st["seeded"] or st.get("centre") != centre:
+            # First run, or the area changed: what's there already counts as known and nothing is posted.
+            st["seen"] = (st["seen"] + [k for k in found if k not in seen])[-RA_MAX_SEEN:]
+            st.update(seeded=True, centre=centre, pending=[e for e in st["pending"] if e["key"] in found])
+            log.info("repeater alerts: seeded %d repeaters within %g mi of %s", len(found), radius, label)
+            return self._ra_done({**out, "pending": len(st["pending"]), "note": "seeded"})
+        new = [e for k, e in found.items() if k not in seen]
+        st["seen"] = (st["seen"] + [e["key"] for e in new])[-RA_MAX_SEEN:]
+        held = {e["key"]: found.get(e["key"], e) for e in st["pending"]}  # refresh what's still on the map
+        held.update({e["key"]: e for e in new})
+        st["pending"] = list(held.values())[-RA_MAX_PENDING:]
+        st["posts_today"] = [t for t in st["posts_today"] if now - t < 86400]
+        out.update(new=len(new), pending=len(st["pending"]))
+        if new:
+            log.info("repeater alerts: %d new: %s", len(new), ", ".join(e["name"] for e in new))
+        ch = self.cfg.channel_by_name(name)
+        if not st["pending"]:
+            return self._ra_done(out)
+        if not ch:
+            return self._ra_done({**out, "note": f"channel {name} is not configured"})
+        if now - float(st["last_post"] or 0) < float(c["min_gap_h"]) * 3600:
+            return self._ra_done({**out, "note": "waiting for the minimum gap"})
+        if len(st["posts_today"]) >= int(c["max_per_day"]):
+            return self._ra_done({**out, "note": "daily cap reached"})
+        here = (lat, lon)
+        entries = sorted(({**e, "dist": geo.distance_mi(here, (e["lat"], e["lon"])),
+                           "dir": bearing(here, (e["lat"], e["lon"]))} for e in st["pending"]), key=lambda e: e["dist"])
+        parts = self.repeater_alert_text(ch, entries, radius, label, int(c["max_listed"]), now)
+        out["text"] = " | ".join(parts)
+        if ch.get("mode") != "live" or not self.cfg.enabled:
+            why = "SHADOW" if ch.get("mode") != "live" else "DISABLED"
+            log.info("[%s] %s would post: %s", name, why, out["text"])
+            return self._ra_done({**out, "note": why.lower()})
+        self.sent.append((time.time(), name, ""))  # counts toward the channel's hourly cap and stats
+        sent = await self._transmit(name, ch, parts)
+        if sent != len(parts):
+            log.warning("[%s] repeater alert not fully sent (%d/%d parts)", name, sent, len(parts))
+            return self._ra_done({**out, "note": "send failed"})
+        st.update(last_post=now, posts_today=st["posts_today"] + [now], pending=[])
+        return self._ra_done({**out, "pending": 0, "posted": True})
+
+    def repeater_alert_status(self) -> dict:
+        st = self.state.get("repeater_alerts") or {}
+        return {"enabled": bool(self.cfg.value("repeater_alerts.enabled")),
+                "channel": str(self.cfg.value("repeater_alerts.channel") or ""),
+                "last_post": st.get("last_post") or None, "pending": len(st.get("pending") or []),
+                "seeded": bool(st.get("seeded")), "last_check": self.ra_last or None, "error": self._ra_err or None}
+
+    def _ra_done(self, out: dict) -> dict:
+        self._save_state()
+        self.ra_last = {**out, "ts": time.time()}
+        return out
+
+    async def repeater_alert_loop(self) -> None:
+        """Every repeater_alerts.check_every_min, look for new repeaters near the alert location."""
+        await asyncio.sleep(60)  # let the companion connect
+        while True:
+            try:
+                self.cfg.reload()
+                c = self.cfg.section("repeater_alerts")
+                if c["enabled"] and str(c["channel"]).strip() and str(c["location"]).strip():
+                    await self.check_new_repeaters()
+                self._ra_err = ""
+            except Exception as e:
+                msg = f"{type(e).__name__}: {e}"
+                if msg != self._ra_err:
+                    log.warning("repeater alert check failed: %s", msg)
+                self._ra_err = msg
+            try:
+                every = float(self.cfg.value("repeater_alerts.check_every_min"))
+            except (TypeError, ValueError):
+                every = 30
+            await asyncio.sleep(max(5.0, every) * 60)
+
     def model_health(self) -> list[dict]:
         """Every model any channel uses (primary/fallback), with failover state."""
         seen: dict[str, dict] = {}
@@ -690,6 +837,7 @@ class Bot:
                        "flood": bool(self.cfg.value("advert.flood")),
                        "recent": [{"ts": a[0], "source": a[1], "flood": a[2], "error": a[3]}
                                   for a in list(self.adverts)[-5:]]},
+            "repeater_alerts": self.repeater_alert_status(),
             "features": {"new": self.features.open_count()},
             "profiles": self.profiles.count(),
             "last_24h": self.history.counts(now - 86400),
@@ -718,7 +866,8 @@ class Bot:
         log.info("meshbot starting as '%s'", self.cfg.bot_name)
         await start_web(self)
         await start_public(self)
-        await asyncio.gather(self.mesh.run(), self.heartbeat(), self.prune(), self.advert_loop())
+        await asyncio.gather(self.mesh.run(), self.heartbeat(), self.prune(), self.advert_loop(),
+                             self.repeater_alert_loop())
 
 
 def main() -> None:

@@ -19,6 +19,7 @@ import segno
 from aiohttp import web
 
 from . import schema
+from . import tools as T
 from .config import DATA, atomic_write, prompt_slug
 from .features import issue_url
 
@@ -415,6 +416,15 @@ async def models(request):
 async def advert(request):
     """Dashboard button: send an advert now (admin action, ignores the request rate limit)."""
     return J(await request.app[BOT].advertise("dashboard"))
+
+
+@routes.post("/api/repeater_alerts/check")
+async def repeater_alerts_check(request):
+    """Dashboard "Check now": run the new-repeater check. Same caps and modes as the schedule, so it can't spam."""
+    try:
+        return J(await request.app[BOT].check_new_repeaters())
+    except T.ToolError as e:
+        raise ValueError(str(e))
 
 
 @routes.get("/api/features")

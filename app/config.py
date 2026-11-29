@@ -336,6 +336,10 @@ def validate(data: dict) -> None:
         for k in CHANNEL_KEYS:
             if ch.get(k) is not None:
                 coerce(channel_field(k), ch[k])
+    ra = data.get("repeater_alerts") or {}
+    ra_chan = str(ra.get("channel") or "").strip() if isinstance(ra, dict) else ""
+    if isinstance(ra, dict) and ra.get("enabled") and ra_chan and ra_chan.lower() not in names:
+        raise ValueError(f"New repeater alerts: channel {ra_chan} is not a configured channel")
 
 
 def dm_name(sender: str) -> str:

@@ -195,6 +195,25 @@ SECTIONS = [
         F("request_min_interval_min", "float", "Min time between requested adverts (min)", 10,
           "When someone asks for an advert over the mesh. The Dashboard button ignores this.", 1, 1440),
     ]},
+    {"id": "repeater_alerts", "title": "New repeater alerts", "prefix": "repeater_alerts",
+     "help": "Posts on a channel when CoreScope shows repeaters near a place that weren't there before. The first "
+             "check only learns what's already there. It posts only when that channel is in live mode (shadow mode "
+             "just logs what it would say), and the caps below keep it from spamming the channel.",
+     "fields": [
+        F("enabled", "bool", "Enabled", False, "Check CoreScope for new repeaters and announce them."),
+        F("channel", "str", "Channel", "", "Name of a configured channel to post on, exactly as on the Channels tab."),
+        F("location", "str", "Centre location", "", "ZIP code, 'City, ST' or place name the radius is measured from."),
+        F("radius_mi", "float", "Radius (mi)", 150, "Only repeaters with a position within this distance count.",
+          5, 1000),
+        F("check_every_min", "float", "Check every (min)", 30, "How often CoreScope is checked. Nothing is transmitted "
+          "unless there's something to announce.", 5, 1440),
+        F("min_gap_h", "float", "Min time between posts (h)", 6,
+          "Repeaters found sooner are held and announced together in the next post.", 0, 168),
+        F("max_per_day", "int", "Max posts per day", 3, "Most alert posts in any 24 hours.", 1, 24),
+        F("max_listed", "int", "Repeaters named per post", 5,
+          "The rest are counted as '+N more'. Fewer are named if the post would not fit in the channel's max parts.",
+          1, 20),
+    ]},
     {"id": "features", "title": "Feature requests", "prefix": "features", "fields": [
         F("issue_url", "str", "New issue URL", "https://github.com/Bgilsing/meshbot/issues/new",
           "Where \"Submit\" on the Features tab opens a pre-filled issue. It carries only the request, never "

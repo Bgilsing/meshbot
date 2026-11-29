@@ -26,6 +26,7 @@ LoRa radio <-> openHop repeater --(companion protocol, TCP 127.0.0.1:5070)--> me
   submit as a GitHub issue.
 - **Adverts** every 48 h (configurable), from a Dashboard button, or when a mesh user asks for one, so nodes can
   find the bot and DM it.
+- **New repeater alerts** (optional): a short post on a channel when new repeaters show up near a place you choose.
 - **Model failover.** Each channel has a primary model (e.g. a fast cloud model) and a fallback (e.g. a local
   model). If the primary is unreachable, the fallback answers and is told the internet may be down.
 - **Tools**, switched per channel:
@@ -92,7 +93,7 @@ the companion on its own.
 - `data/secrets.json` (mode 600): API keys, repeater guest passwords, the hashed web password and private channel
   keys set from the UI.
 - `data/history.db`: messages and decisions. `data/decisions.jsonl` is a copy of the decisions for `jq`.
-- `data/state.json`: when the last advert went out.
+- `data/state.json`: when the last advert went out, and the repeaters new repeater alerts already know about.
 - `data/features.json`: feature requests logged by the bot.
 - `data/profiles.json`: user profiles (what people asked the bot to remember about them).
 - `.env`: host settings, plus optional `LITELLM_API_KEY`, `OPENHOP_API_KEY`, `WEB_PASSWORD` and `secret_env`
@@ -142,6 +143,23 @@ CLI replay: `docker compose exec meshbot python -m app.replay --last 20 --change
 - **On request:** the `send_advert` tool, switched per channel and for DMs with "Advert on request". It is limited to
   one per `request_min_interval_min`, and in shadow mode or the Playground it only reports what it would do.
 - **Dashboard:** "Send advert" sends one right away and skips the request limit.
+
+### New repeater alerts
+- Optional (Settings > New repeater alerts, off by default). Every `check_every_min` minutes (default 30) the bot
+  asks CoreScope for its node list and looks for repeaters with a position within `radius_mi` (default 150) of
+  `location` (a ZIP, "City, ST" or place name). Repeaters it hasn't seen before are announced on `channel`, e.g.
+  `New repeaters within 150 mi of Springfield, IL: Hilltop (12 mi NE, first seen 3h ago); Ridge (40 mi S, ...) +2 more`.
+- **The first check seeds the list silently:** every repeater already there counts as known and nothing is posted.
+  Changing the location or radius re-seeds the same way, so widening the circle doesn't announce old repeaters.
+- **Caps:** at least `min_gap_h` hours between posts (default 6) and at most `max_per_day` posts in any 24 hours
+  (default 3). Repeaters found in between are held and announced together in the next post. A post names up to
+  `max_listed` repeaters (default 5), nearest first, and counts the rest as "+N more"; fewer are named if the post
+  wouldn't fit in the channel's max parts. A repeater is announced once, even if it drops off the map and returns.
+- **Shadow mode and the kill switch:** while the channel isn't live, or transmitting is off, the bot only logs
+  `SHADOW would post: ...` (or `DISABLED`), keeps the repeaters pending and doesn't count it as a post, so they're
+  announced once the channel goes live.
+- The Dashboard shows the state and has a "Check now" button. It runs the same check with the same caps and modes,
+  so it can't be used to get around them. The known and pending repeaters are kept in `data/state.json`.
 
 ### Feature requests
 - When someone asks for something the bot can't do but that could plausibly be built (a new data source, command
