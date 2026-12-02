@@ -68,7 +68,8 @@ LoRa radio <-> openHop repeater --(companion protocol, TCP 127.0.0.1:5070)--> me
 3. **Start it:** `docker compose up -d --build`. On first start it creates `conf/config.yaml` and
    `conf/prompts/system.md` from `app/defaults/`.
 4. **Log in:** `cat data/initial_password.txt` shows the generated web password. Open `http://<WEB_BIND>:8093` and
-   log in as `admin`.
+   sign in as `admin` on the login page (password managers can save it). The session cookie lasts 30 days and
+   survives restarts; changing the password signs out every other browser. Scripts can still use HTTP Basic auth.
 5. **Settings tab:**
    - Set the LLM endpoint, model and API key.
    - Change the web password (this deletes `initial_password.txt`).
@@ -195,9 +196,12 @@ None of these add a packet to a reply, and only the opt-in channel tip is unsoli
   (default 3). Repeaters found in between are held and announced together in the next post. A post names up to
   `max_listed` repeaters (default 5), nearest first, and counts the rest as "+N more"; fewer are named if the post
   wouldn't fit in the channel's max parts. A repeater is announced once, even if it drops off the map and returns.
-- **Shadow mode and the kill switch:** while the channel isn't live, or transmitting is off, the bot only logs
-  `SHADOW would post: ...` (or `DISABLED`), keeps the repeaters pending and doesn't count it as a post, so they're
-  announced once the channel goes live.
+- **Announce mode:** to post alerts on a channel without the bot chatting there, set that channel's mode to
+  `announce`. The bot then posts its own announcements (these alerts, the periodic channel tip) and answers only
+  messages that call it directly (`@[Bot] ...`, which is also how a reply to one of its messages starts).
+- **Shadow mode and the kill switch:** while the channel isn't live or announce, or transmitting is off, the bot
+  only logs `SHADOW would post: ...` (or `DISABLED`), keeps the repeaters pending and doesn't count it as a post, so
+  they're announced once the channel goes live or announce.
 - The Dashboard shows the state and has a "Check now" button. It runs the same check with the same caps and modes,
   so it can't be used to get around them. The known and pending repeaters are kept in `data/state.json`.
 

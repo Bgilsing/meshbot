@@ -31,6 +31,10 @@ log = logging.getLogger("meshbot")
 
 DECISIONS = DATA / "decisions.jsonl"
 STATE = DATA / "state.json"  # small runtime state that survives restarts (last advert)
+# Channel modes: "announce" = the bot's own posts (repeater alerts, channel tips) go out, but it never replies there.
+# In announce mode the bot still answers someone who calls it directly (@[Bot] ..., which is also how a MeshCore
+# reply to one of its messages starts) and ignores everything else.
+POST_MODES = ("live", "announce")  # scheduled announcements transmit
 PAGES_TTL = 1800  # unsent pages of a long answer are dropped after this many seconds without a "more"
 RA_MAX_SEEN, RA_MAX_PENDING = 5000, 50  # repeater alerts: keys remembered / held for the next post
 
@@ -52,6 +56,18 @@ def more_request(text: str, bot_name: str) -> int | None:
     if not m:
         return None
     return int(m.group(1)) if m.group(1) else 0
+
+
+def calls_bot(text: str, bot_name: str) -> bool:
+    """True when a message calls the bot directly: '@[Bot] ...' (a mention or a reply), '@Bot ...' or 'Bot: ...'."""
+    t, b = (text or "").strip().lower(), bot_name.lower()
+    return f"@[{b}]" in t or bool(re.match(r"@?" + re.escape(b) + r"\b", t))
+
+
+def may_answer(ch: dict, text: str, bot_name: str) -> bool:
+    """Whether this conversation's mode lets the bot answer this message at all."""
+    mode = ch.get("mode")
+    return mode != "off" and (mode != "announce" or calls_bot(text, bot_name))
 
 
 def addressed_elsewhere(text: str, bot_name: str) -> str:
@@ -165,7 +181,7 @@ class Bot:
         if m is None:
             return
         log.info("[%s] %s: %s%s", name, inc.sender, inc.text, "" if inc.live else "  (backlog)")
-        if not inc.live or ch.get("mode") == "off" or self.cfg.ignored(inc.sender):
+        if not inc.live or not may_answer(ch, inc.text, self.cfg.bot_name) or self.cfg.ignored(inc.sender):
             return
         self.gen[name] += 1
         old = self.timers.get(name)
@@ -202,6 +218,13 @@ class Bot:
             if not ch or ch.get("mode") == "off":
                 return
             msgs = self.history.recent(name, int(ch["history"]), float(ch["history_max_age_h"]))
+            if ch.get("mode") == "announce":
+                # Answer the latest message that called the bot, even if chatter arrived after it.
+                hit = [i for i, m in enumerate(msgs) if not m.own and calls_bot(m.text, self.cfg.bot_name)]
+                if not hit or any(m.own for m in msgs[hit[-1]:]):
+                    return
+                msgs = msgs[:hit[-1] + 1]
+                ch = {**ch, "eagerness": "high"}  # it was called directly
             if not msgs or msgs[-1].own or self.cfg.ignored(msgs[-1].sender):
                 return
             trigger = msgs[-1]
@@ -429,7 +452,7 @@ class Bot:
         async with self.locks[name]:
             self.cfg.reload()
             ch = self.conversation(name)
-            if not ch or ch.get("mode") == "off":
+            if not ch or not may_answer(ch, trigger.text, self.cfg.bot_name):
                 return
             reason = "'more' with nothing held (no model call)"
             text = (f"Nothing more held: the last answer was complete or is over {PAGES_TTL // 60} min old. "
@@ -446,10 +469,10 @@ class Bot:
 
     async def _deliver(self, name: str, ch: dict, trigger: Msg, out: dict, reason: str) -> dict:
         """Shadow/kill switch/caps, then transmit `out["parts"]`. Returns `out` with the outcome."""
-        if ch.get("mode") != "live" or not self.cfg.enabled:
-            why = "SHADOW" if ch.get("mode") != "live" else "DISABLED"
+        if ch.get("mode") not in POST_MODES or not self.cfg.enabled:  # announce got here only via a direct call
+            why = "SHADOW" if ch.get("mode") not in POST_MODES else "DISABLED"
             log.info("[%s] %s would send (%s): %s", name, why, reason, " | ".join(out["parts"]))
-            out["outcome"] = "shadow" if ch.get("mode") != "live" else "disabled"
+            out["outcome"] = "shadow" if ch.get("mode") not in POST_MODES else "disabled"
             return out
         blocked = self._guard(name, ch, trigger.sender)
         if blocked:
@@ -798,7 +821,7 @@ class Bot:
         if last and ago < gap:
             raise T.ToolError(f"an advert went out {round(ago / 60)} min ago; the next one can be requested in "
                               f"{max(1, round((gap - ago) / 60))} min")
-        if ch.get("_dry_run") or ch.get("mode") != "live":
+        if ch.get("_dry_run") or ch.get("mode") not in POST_MODES:
             return "Advert would be sent now (shadow/test mode: nothing transmitted).", {"action": True,
                                                                                          "dry_run": True}
         if not self.cfg.enabled:
@@ -911,8 +934,8 @@ class Bot:
                            "dir": bearing(here, (e["lat"], e["lon"]))} for e in st["pending"]), key=lambda e: e["dist"])
         parts = self.repeater_alert_text(ch, entries, radius, label, int(c["max_listed"]), now)
         out["text"] = " | ".join(parts)
-        if ch.get("mode") != "live" or not self.cfg.enabled:
-            why = "SHADOW" if ch.get("mode") != "live" else "DISABLED"
+        if ch.get("mode") not in POST_MODES or not self.cfg.enabled:
+            why = "SHADOW" if ch.get("mode") not in POST_MODES else "DISABLED"
             log.info("[%s] %s would post: %s", name, why, out["text"])
             return self._ra_done({**out, "note": why.lower()})
         self.sent.append((time.time(), name, ""))  # counts toward the channel's hourly cap and stats
@@ -980,7 +1003,7 @@ class Bot:
         every = float(self.cfg.value("tips.channel_interval_h")) * 3600
         if now - float(self.state.get("last_channel_tip") or 0) < every:
             return ""
-        live = ch.get("mode") == "live" and self.cfg.enabled
+        live = ch.get("mode") in POST_MODES and self.cfg.enabled
         if live and not self.mesh.connected:
             return ""
         text = self.channel_tip(ch)
@@ -989,7 +1012,7 @@ class Bot:
         self.state.update(last_channel_tip=now, channel_tip_index=int(self.state.get("channel_tip_index") or 0) + 1)
         self._save_state()
         if not live:
-            why = "SHADOW" if ch.get("mode") != "live" else "DISABLED"
+            why = "SHADOW" if ch.get("mode") not in POST_MODES else "DISABLED"
             log.info("[%s] %s would post tip: %s", ch["name"], why, text)
             return text
         self.sent.append((now, ch["name"], ""))  # counts toward the channel's hourly cap and stats

@@ -23,6 +23,7 @@ function h(tag, attrs = {}, ...kids) {
 async function api(method, path, body) {
   const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {},
                                 body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401) { location.href = "/login?next=" + encodeURIComponent(location.pathname + location.hash); throw new Error("login required"); }
   let data = null;
   try { data = await r.json(); } catch { /* non-JSON */ }
   if (!r.ok) { const msg = (data && data.error) || `${r.status} ${r.statusText}`; toast(msg, true); throw new Error(msg); }
@@ -239,7 +240,7 @@ TABS.dashboard = async main => {
             h("th", {}, "Models"), h("th", {}, "Link"), h("th", {}, "Replies / hr"), h("th", {}, "Last reply")),
           ...s.channels.map(ch => {
             const sel = h("select", { onchange: e => setChannelValue(ch.name, "mode", e.target.value).then(() => { e.target.blur(); draw(true); }) },
-              ...["live", "shadow", "off"].map(m => h("option", { value: m }, m)));
+              ...["live", "shadow", "announce", "off"].map(m => h("option", { value: m }, m)));
             sel.value = ch.mode;
             return h("tr", {}, h("td", {}, h("b", {}, ch.name), ch.private ? h("span", { class: "muted small" }, " private") : ""),
               h("td", {}, ch.slot), h("td", {}, sel), h("td", {}, ch.eagerness),

@@ -27,8 +27,10 @@ CHANNEL_FIELDS = [
     F("fallback_model", "model", "Fallback model", None,
       "Used when the primary fails or times out. Blank = Settings > Model; 'none' = no fallback.",
       inherit_from="llm.fallback_model"),
-    F("mode", "choice", "Mode", "shadow", "live = transmit. shadow = decide and log, never transmit. off = ignore.",
-      choices=["live", "shadow", "off"]),
+    F("mode", "choice", "Mode", "shadow", "live = transmit. shadow = decide and log, never transmit. announce = post the "
+      "bot's own announcements (new-repeater alerts, channel tips) and answer only messages that call it directly "
+      "(@mention or a reply to it); ignore everything else. off = ignore.",
+      choices=["live", "shadow", "announce", "off"]),
     F("eagerness", "choice", "Eagerness", "normal", "How readily the model jumps into the conversation.",
       choices=["low", "normal", "high"]),
     F("max_parts", "int", "Max parts per reply", 3, "Most packets one answer may use.", 1, 6),
@@ -215,8 +217,8 @@ SECTIONS = [
     ]},
     {"id": "repeater_alerts", "title": "New repeater alerts", "prefix": "repeater_alerts",
      "help": "Posts on a channel when CoreScope shows repeaters near a place that weren't there before. The first "
-             "check only learns what's already there. It posts only when that channel is in live mode (shadow mode "
-             "just logs what it would say), and the caps below keep it from spamming the channel.",
+             "check only learns what's already there. It posts only when that channel is in live or announce mode "
+             "(announce = post alerts, answer only direct @mentions; shadow mode just logs what it would say), and the caps below keep it from spamming the channel.",
      "fields": [
         F("enabled", "bool", "Enabled", False, "Check CoreScope for new repeaters and announce them."),
         F("channel", "str", "Channel", "", "Name of a configured channel to post on, exactly as on the Channels tab."),
@@ -265,7 +267,7 @@ SECTIONS = [
           "The first DM reply to someone new ends with \"Say 'help' to see what I can do.\" when it fits."),
         F("channel", "str", "Channel for a periodic tip", "",
           "The only unsolicited traffic: post a short 'say help' line with a rotating tip on this channel. "
-          "Blank = off. Only posts while that channel is live."),
+          "Blank = off. Only posts while that channel is live or announce."),
         F("channel_interval_h", "int", "Channel tip every (h)", 168, "", 24, 720),
     ]},
     {"id": "home_assistant", "title": "Home Assistant (LiteLLM MCP)", "prefix": "home_assistant", "fields": [

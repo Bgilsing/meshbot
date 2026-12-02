@@ -238,3 +238,34 @@ def test_web_endpoint_needs_auth_and_returns_summary(tmp_path, monkeypatch):
             assert not body["posted"] and body["pending"] == 1
     asyncio.run(go())
     assert len(bot.mesh.sent) == 1
+
+
+def test_announce_mode_posts_alerts_and_answers_only_direct_calls(tmp_path, monkeypatch):
+    from app.brain import Decision
+    from app.mesh import Incoming
+    nodes = [rpt("a", 0.5)]
+    bot = setup(tmp_path, monkeypatch, nodes, {"channel": "#quiet"})
+    bot.brain = FakeBrain(lambda m: Decision(respond=True, reason="q", parts=["Reply to " + m[-1].text]))
+    bot.cfg.set_channels([{"name": "#testbot", "slot": 1}, {"name": "#quiet", "slot": 2, "mode": "announce"}])
+    check(bot)
+    nodes.append(rpt("b", 0.2, name="Ridge"))
+    r = check(bot)
+    assert r["posted"] and bot.mesh.sent == [(2, r["text"])]
+
+    async def say(*texts):
+        for text in texts:
+            await bot.on_message(Incoming(slot=2, sender="Al", text=text, sender_ts=None, snr=4.0, hops=1, live=True))
+        await asyncio.sleep(0.4)
+    asyncio.run(say("what's the weather?", "help", "more", "anyone know a good antenna?"))
+    assert bot.brain.calls == [] and bot.mesh.sent == [(2, r["text"])]  # heard, kept in history, not answered
+    assert any(m.text == "help" for m in bot.history.recent("#quiet", 10))
+    # a direct call is answered, even when chatter lands right after it
+    asyncio.run(say("@[TestBot] where is Ridge?", "nice, new repeater"))
+    assert len(bot.brain.calls) == 1 and bot.mesh.sent[-1][1] == "Reply to @[TestBot] where is Ridge?"
+
+
+def test_calls_bot():
+    assert M.calls_bot("@[MeshBot] hi", "MeshBot") and M.calls_bot("meshbot: weather?", "MeshBot")
+    assert M.calls_bot("@MeshBot more", "MeshBot")
+    assert not M.calls_bot("ask meshbot later", "MeshBot") and not M.calls_bot("MeshBotX hi", "MeshBot")
+    assert not M.calls_bot("@[Al] hi", "MeshBot")

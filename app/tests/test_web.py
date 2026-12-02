@@ -127,6 +127,7 @@ def test_password_change(tmp_path, monkeypatch):
         assert r.status == 400
         r = await c.post("/api/password", headers=auth(), json={"current": PW, "new": "newpassword1"})
         assert r.status == 200
+        c.session.cookie_jar.clear()  # the reply signs this browser in again; test the Basic path alone
         assert (await c.get("/api/status", headers=auth())).status == 401
         assert (await c.get("/api/status", headers=auth("newpassword1"))).status == 200
     with_client(tmp_path, monkeypatch, fn)
@@ -160,3 +161,36 @@ def test_channel_join_qr(tmp_path, monkeypatch):
         assert (await c.post("/api/channels/qr", json={"name": "#testbot"})).status == 401
         assert (await c.post("/api/channels/qr", headers=auth(), json={"name": "nope"})).status in (400, 404)
     with_client(tmp_path, monkeypatch, fn)
+
+
+def test_login_page_and_session_cookie(tmp_path, monkeypatch):
+    async def fn(c, bot):
+        r = await c.get("/", allow_redirects=False)
+        assert r.status == 302 and r.headers["Location"] == "/login"
+        r = await c.get("/login")
+        html = await r.text()
+        assert 'autocomplete="current-password"' in html and 'autocomplete="username"' in html
+        r = await c.post("/login", data={"username": "admin", "password": "nope"}, allow_redirects=False)
+        assert r.status == 303 and "bad=1" in r.headers["Location"]
+        assert (await c.get("/api/status")).status == 401
+        r = await c.post("/login", data={"username": "admin", "password": PW, "next": "//evil.example"},
+                         allow_redirects=False)
+        assert r.status == 303 and r.headers["Location"] == "/"
+        assert "HttpOnly" in r.headers["Set-Cookie"] and "SameSite=Lax" in r.headers["Set-Cookie"]
+        assert (await c.get("/api/status")).status == 200  # cookie from the login
+        # changing the password keeps this browser signed in, but old cookies stop working
+        old = c.session.cookie_jar.filter_cookies(c.make_url("/"))[W.COOKIE].value
+        assert (await c.post("/api/password", json={"current": PW, "new": "newpassword1"})).status == 200
+        assert (await c.get("/api/status")).status == 200
+        assert not W.session_ok(bot.cfg, old)
+        r = await c.post("/logout", allow_redirects=False)
+        assert r.status == 303
+        assert (await c.get("/api/status")).status == 401
+    with_client(tmp_path, monkeypatch, fn)
+
+
+def test_session_expires(tmp_path, monkeypatch):
+    bot = setup(tmp_path, monkeypatch)
+    assert W.session_ok(bot.cfg, W.make_session(bot.cfg))
+    assert not W.session_ok(bot.cfg, W.make_session(bot.cfg, now=0))
+    assert not W.session_ok(bot.cfg, "123.abc") and not W.session_ok(bot.cfg, "")

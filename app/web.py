@@ -1,4 +1,5 @@
-"""Web control panel: aiohttp, in the bot's own event loop. LAN-bound, HTTP Basic auth (user "admin").
+"""Web control panel: aiohttp, in the bot's own event loop. LAN-bound, login page (user "admin") with a signed
+session cookie; HTTP Basic auth is still accepted for scripts.
 
 Login password, in order: the one set from the UI (hashed in data/secrets.json), then WEB_PASSWORD from .env,
 else one is generated on first start and written to data/initial_password.txt (mode 600).
@@ -12,6 +13,8 @@ import hmac
 import logging
 import os
 import secrets as pysecrets
+import time
+from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
@@ -32,6 +35,10 @@ STATIC = Path(__file__).parent / "web"
 USER = "admin"
 BOT = web.AppKey("bot", object)
 INITIAL_PW = DATA / "initial_password.txt"
+COOKIE = "meshbot_session"
+SESSION_S = 30 * 86400
+routes = web.RouteTableDef()
+PUBLIC = ("/login", "/static/")  # reachable without logging in (static files hold no secrets)
 
 
 # ---------- passwords ----------
@@ -69,11 +76,47 @@ def password_ok(cfg, pw: str) -> bool:
     return bool(env) and hmac.compare_digest(pw.encode(), env.encode())
 
 
+# ---------- sessions ----------
+def _session_key(cfg) -> bytes:
+    key = cfg.secrets.get("web_session_key")
+    if not key:
+        key = pysecrets.token_hex(32)
+        cfg.secrets.set("web_session_key", key)
+    return bytes.fromhex(key)
+
+
+def _pw_mark(cfg) -> str:
+    """Changes whenever the password does, so a password change signs every other session out."""
+    src = cfg.secrets.get("web_password_hash") or os.environ.get("WEB_PASSWORD", "")
+    return hashlib.sha256(src.encode()).hexdigest()[:16]
+
+
+def make_session(cfg, now: float | None = None) -> str:
+    exp = int((time.time() if now is None else now) + SESSION_S)
+    sig = hmac.new(_session_key(cfg), f"{exp}|{_pw_mark(cfg)}".encode(), hashlib.sha256).hexdigest()
+    return f"{exp}.{sig}"
+
+
+def session_ok(cfg, token: str) -> bool:
+    exp, _, sig = str(token or "").partition(".")
+    if not exp.isdigit() or int(exp) < time.time():
+        return False
+    good = hmac.new(_session_key(cfg), f"{exp}|{_pw_mark(cfg)}".encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(good, sig)
+
+
+def set_session(request: web.Request, resp: web.StreamResponse) -> None:
+    resp.set_cookie(COOKIE, make_session(request.app[BOT].cfg), max_age=SESSION_S, path="/", httponly=True,
+                    samesite="Lax", secure=request.scheme == "https")
+
+
 @web.middleware
 async def auth_mw(request: web.Request, handler):
     cfg = request.app[BOT].cfg
+    if request.path.startswith(PUBLIC) or session_ok(cfg, request.cookies.get(COOKIE, "")):
+        return await handler(request)
     hdr = request.headers.get("Authorization", "")
-    if hdr.startswith("Basic "):
+    if hdr.startswith("Basic "):  # scripts and curl
         try:
             user, _, pw = base64.b64decode(hdr[6:]).decode().partition(":")
         except Exception:
@@ -81,7 +124,67 @@ async def auth_mw(request: web.Request, handler):
         if user == USER and await asyncio.to_thread(password_ok, cfg, pw):
             return await handler(request)
         await asyncio.sleep(1)  # slow down guessing
-    return web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="meshbot"'}, text="login required")
+    if request.path.startswith("/api/"):
+        return web.json_response({"error": "login required"}, status=401)
+    nxt = request.path_qs if request.path != "/" else ""
+    raise web.HTTPFound("/login" + (f"?next={quote(nxt)}" if nxt else ""))
+
+
+def _safe_next(nxt: str) -> str:
+    return nxt if nxt.startswith("/") and not nxt.startswith("//") and "\\" not in nxt else "/"
+
+
+LOGIN_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>meshbot login</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="stylesheet" href="/static/style.css">
+</head><body class="login-page">
+<form class="login-box" method="post" action="/login">
+  <img class="login-logo" src="/static/logo.svg" alt="meshbot">
+  <h2>Sign in</h2>
+  {error}
+  <input type="hidden" name="next" value="{next}">
+  <label>Username<input name="username" id="username" autocomplete="username" value="admin" required></label>
+  <label>Password<input name="password" id="password" type="password" autocomplete="current-password"
+    required autofocus></label>
+  <button class="primary" type="submit">Sign in</button>
+</form>
+</body></html>"""
+
+
+@routes.get("/login")
+async def get_login(request):
+    if session_ok(request.app[BOT].cfg, request.cookies.get(COOKIE, "")):
+        raise web.HTTPFound(_safe_next(request.query.get("next", "/")))
+    err = '<div class="login-error">Wrong username or password.</div>' if request.query.get("bad") else ""
+    return web.Response(text=LOGIN_HTML.replace("{error}", err).replace(
+        "{next}", escape(_safe_next(request.query.get("next", "/")))), content_type="text/html",
+        headers={"Cache-Control": "no-store"})
+
+
+@routes.post("/login")
+async def post_login(request):
+    cfg = request.app[BOT].cfg
+    form = await request.post()
+    nxt = _safe_next(str(form.get("next") or "/"))
+    user, pw = str(form.get("username") or "").strip(), str(form.get("password") or "")
+    if user != USER or not await asyncio.to_thread(password_ok, cfg, pw):
+        await asyncio.sleep(1)  # slow down guessing
+        log.warning("web login failed from %s", request.remote)
+        raise web.HTTPSeeOther("/login?bad=1" + (f"&next={quote(nxt)}" if nxt != "/" else ""))
+    resp = web.HTTPSeeOther(nxt)
+    set_session(request, resp)
+    log.info("web login from %s", request.remote)
+    raise resp
+
+
+@routes.post("/logout")
+async def post_logout(request):
+    resp = web.HTTPSeeOther("/login")
+    resp.del_cookie(COOKIE, path="/")
+    raise resp
 
 
 @web.middleware
@@ -102,7 +205,6 @@ def J(data, status=200):
 
 
 # ---------- handlers ----------
-routes = web.RouteTableDef()
 DM_NOTES = "@direct messages"  # Prompts tab entry; any "@..." name maps to prompts/channels/direct-messages.md
 
 
@@ -253,8 +355,10 @@ async def post_password(request):
         raise ValueError("current password is wrong")
     cfg.secrets.set("web_password_hash", await asyncio.to_thread(hash_pw, new))
     INITIAL_PW.unlink(missing_ok=True)
-    log.info("web password changed")
-    return J({"ok": True})
+    log.info("web password changed (other sessions signed out)")
+    resp = J({"ok": True})
+    set_session(request, resp)  # keep this browser signed in under the new password
+    return resp
 
 
 @routes.get("/api/prompts")

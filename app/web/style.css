@@ -104,3 +104,16 @@ pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
 .grid2 { display: grid; grid-template-columns: 90px 1fr; gap: 8px 12px; align-items: start; }
 @media (max-width: 600px) { .grid2 { grid-template-columns: 1fr; gap: 4px; } }
 #tabs .badge { margin-left: 4px; font-size: 10.5px; padding: 0 6px; }
+
+/* login page */
+body.login-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.login-box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 28px;
+             width: 100%; max-width: 340px; display: flex; flex-direction: column; gap: 14px; }
+.login-box h2 { margin: 0; }
+.login-logo { height: 56px; width: auto; align-self: flex-start; }
+.login-box label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); }
+.login-box input { width: 100%; padding: 8px 10px; }
+.login-box button { padding: 9px; }
+.login-error { color: var(--bad); font-size: 13px; }
+header form.logout { margin-left: auto; }
+header form.logout button { font-size: 12px; padding: 4px 10px; }
