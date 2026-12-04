@@ -15,8 +15,9 @@ from typing import Callable
 
 import yaml
 from ruamel.yaml import YAML
+from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
-from .schema import CHANNEL_FIELDS, CHANNEL_KEYS, SECTIONS, channel_field, coerce, field_index
+from .schema import CHANNEL_FIELDS, CHANNEL_KEYS, SECTIONS, channel_field, coerce, field_index, hhmm
 
 log = logging.getLogger("meshbot.config")
 
@@ -137,6 +138,12 @@ class Config:
                 f = field_index().get(path)
                 return f.default if f else None
             cur = cur[part]
+        f = field_index().get(path)
+        if f and f.type == "time" and cur not in (None, ""):
+            try:
+                return hhmm(cur)
+            except ValueError:
+                return cur
         return cur
 
     def section(self, prefix: str) -> dict:
@@ -275,6 +282,8 @@ class Config:
                     cur = cur[p]
                 if v is None:
                     cur.pop(parts[-1], None)
+                elif idx[path].type == "time":
+                    cur[parts[-1]] = DoubleQuotedScalarString(v)  # unquoted 22:00 reads back as 1320
                 else:
                     cur[parts[-1]] = v
         self.update(mutate)

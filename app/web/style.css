@@ -29,7 +29,7 @@ h3 { font-size: 14px; margin: 0 0 8px; }
 .mono { font-family: var(--mono); font-size: 12.5px; }
 .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-.card > h2:first-child { display: flex; justify-content: space-between; align-items: center; }
+.card > h2:first-child { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .row.end { justify-content: flex-end; }
 .spacer { flex: 1; }
@@ -95,7 +95,8 @@ pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
 .logs { font-family: var(--mono); font-size: 12px; max-height: 520px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
 .logs .WARNING { color: var(--warn); } .logs .ERROR { color: var(--bad); }
 .chan-edit td input[type=text], .chan-edit td select, .chan-edit td input[type=number] { width: 100%; min-width: 70px; }
-.kv { display: grid; grid-template-columns: 120px 1fr; gap: 4px 12px; font-size: 13px; }
+.kv { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 4px 12px; font-size: 13px; }
+.kv > div { min-width: 0; overflow-wrap: anywhere; }
 .kv div:nth-child(odd) { color: var(--muted); }
 
 .qr { background: #fff; border-radius: 8px; padding: 8px; width: max-content; margin: 8px auto; }
@@ -123,3 +124,15 @@ header form.logout button { font-size: 12px; padding: 4px 10px; }
 .card-links a:hover { color: var(--accent, inherit); text-decoration: underline; }
 @keyframes flash { from { box-shadow: 0 0 0 2px var(--warn); } to { box-shadow: 0 0 0 2px transparent; } }
 .card.flash { animation: flash 2s ease-out; }
+
+.time-slider { width: 260px; }
+.time-label { font-variant-numeric: tabular-nums; min-width: 3.2em; }
+
+/* Grid cells and cards shrink to the column instead of being stretched by long text or controls. */
+.grid > * { min-width: 0; }
+.card > .muted, .card > .small { overflow-wrap: anywhere; }
+.card:has(> table) { overflow-x: auto; }
+.card table th, .card table td { overflow-wrap: normal; word-break: normal; }
+.card select, .card input:not([type=checkbox]):not([type=radio]) { max-width: 100%; }
+.card-links { white-space: nowrap; }
+.time-slider { max-width: 100%; }

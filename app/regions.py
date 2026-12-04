@@ -36,7 +36,12 @@ TRUNCATE_HINT = 150   # region CSV this long may have been cut by the firmware's
 
 # ---------- pure helpers (unit-tested) ----------
 def parse_hhmm(s: str) -> int:
-    """'HH:MM' -> minutes after midnight. Raises ValueError."""
+    """'HH:MM' (or minutes after midnight, how YAML 1.1 reads an unquoted 22:00) -> minutes after midnight.
+    Raises ValueError."""
+    if isinstance(s, int) and not isinstance(s, bool):
+        if not 0 <= s < 1440:
+            raise ValueError(f"bad time {s!r}, use HH:MM")
+        return s
     h, _, m = str(s).strip().partition(":")
     h, m = int(h), int(m or 0)
     if not (0 <= h <= 23 and 0 <= m <= 59):
@@ -307,7 +312,7 @@ class RegionCollector:
         now = time.time()
         out = {"asked": 0, "answered": 0, "published": 0, "note": ""}
         await self._expire_requests(now)
-        in_win = ignore_window or in_window(now, c["window_start"], c["window_end"], c["days"])
+        in_win = ignore_window or c["ignore_window"] or in_window(now, c["window_start"], c["window_end"], c["days"])
         reqs = list(self.requests()) if c["user_requests"] else []
         if not in_win and not (reqs and c["requests_anytime"]):
             return {**out, "note": "outside the time window"}
@@ -486,8 +491,8 @@ class RegionCollector:
         nodes = self.state.data["nodes"]
         now = time.time()
         return {"enabled": bool(c["enabled"]), "running": self.running,
-                "window": f"{c['window_start']}-{c['window_end']}",
-                "in_window": _safe_window(now, c),
+                "window": f"{c['window_start']}-{c['window_end']}", "ignore_window": bool(c["ignore_window"]),
+                "in_window": True if c["ignore_window"] else _safe_window(now, c),
                 "answered": sum(1 for s in nodes.values() if s.get("regions") is not None),
                 "failing": sum(1 for s in nodes.values() if s.get("fails")),
                 "known": len(nodes), "outbox": len(self.state.data["outbox"]),

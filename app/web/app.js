@@ -78,6 +78,16 @@ function fieldControl(f, value, { inherit = false, inheritValue } = {}) {
     input = h("input", { type: "number", step: f.type === "int" ? "1" : "any", min: f.min, max: f.max, placeholder: ph,
                          value: value ?? "" });
     get = () => input.value === "" ? null : Number(input.value);
+  } else if (f.type === "time") {
+    // 24-hour slider in 15-minute steps, with the time shown beside it.
+    const toMin = v => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(v ?? "")); return m ? (+m[1] * 60 + +m[2]) : 0; };
+    const fmt = m => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    const range = h("input", { type: "range", min: 0, max: 1425, step: 15, class: "time-slider" });
+    range.value = Math.round(toMin(value) / 15) * 15;
+    const label = h("b", { class: "time-label" }, fmt(+range.value));
+    range.oninput = () => { label.textContent = fmt(+range.value); };
+    input = h("div", { class: "row" }, range, label);
+    get = () => fmt(+range.value);
   } else if (f.type === "list") {
     input = h("textarea", { rows: 3, placeholder: "one per line" });
     input.value = (value || []).join("\n");
@@ -155,14 +165,29 @@ function repeaterAlertCard(r) {
       h("span", { class: "muted small" }, "Same caps and modes as the scheduled check.")) : "");
 }
 
+// Off / on schedule / any time: sets region_collector.enabled and .ignore_window together.
+function regionModeSelect(r) {
+  const sel = h("select", { onchange: async e => {
+    const v = e.target.value;
+    await api("POST", "/api/settings", { values: { "region_collector.enabled": v !== "off",
+                                                   "region_collector.ignore_window": v === "always" } });
+    toast(`Region collector: ${e.target.selectedOptions[0].textContent}`); e.target.blur(); } },
+    h("option", { value: "off" }, "Off"), h("option", { value: "schedule" }, "On schedule"),
+    h("option", { value: "always", title: "Ignores the schedule" }, "Always on"));
+  sel.value = !r.enabled ? "off" : r.ignore_window ? "always" : "schedule";
+  return sel;
+}
+
 // Region collector: progress plus a "Run now" button (ignores the time window, not the quiet checks).
 function regionCard(r) {
   if (!r) return "";
   const l = r.last;
   return h("div", { class: "card" }, cardTitle("Region collector", "region_collector"),
+    h("div", { class: "row", style: "margin-bottom:8px" }, h("span", { class: "muted small" }, "Runs"), regionModeSelect(r),
+      r.running ? h("span", { class: "muted small" }, "running a pass") : ""),
     h("div", { class: "kv" },
-      h("div", {}, "Status"), h("div", {}, r.running ? "running a pass" : r.enabled ? "on" : h("span", { class: "muted" }, "off")),
-      h("div", {}, "Window"), h("div", {}, r.window, r.in_window ? " (open now)" : r.in_window === false ? " (closed)" : " (invalid)"),
+      h("div", {}, "Window"), h("div", {}, r.ignore_window ? h("span", { class: "muted" }, `${r.window} (ignored)`) :
+        [r.window, r.in_window ? " (open now)" : r.in_window === false ? " (closed)" : " (invalid)"]),
       h("div", {}, "Repeaters"), h("div", {}, `${r.answered} answered · ${r.failing} failing · ${r.known} tried`),
       h("div", {}, "Flood logins"), h("div", {}, `${r.floods_last_hour} this hour`),
       r.outbox ? [h("div", {}, "Unpublished"), h("div", { style: "color:var(--warn)" }, r.outbox)] : "",

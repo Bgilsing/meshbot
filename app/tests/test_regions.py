@@ -412,3 +412,31 @@ def test_pick_repeater_and_regions_text():
     assert regions_text(["*", "us-in", "nei"]) == "us-in, nei (+ *)"
     assert "scan_repeater" in T.enabled_tools({"mesh_data": True, "_region_requests": True})
     assert "scan_repeater" not in T.enabled_tools({"mesh_data": True})
+
+
+def test_window_times_round_trip_through_yaml(tmp_path):
+    """An unquoted 22:00 in YAML reads back as 1320 (base 60): saving must quote it, reading must cope either way."""
+    from app.schema import hhmm
+    p = tmp_path / "config.yaml"
+    p.write_text(yaml.safe_dump(CFG) + "region_collector:\n  window_end: 10:30\n")
+    cfg = Config(p, data_dir=tmp_path / "data")
+    assert cfg.value("region_collector.window_end") == "10:30"          # legacy unquoted value still works
+    for v in ("22:00", "7:05", "00:00", "23:45"):
+        cfg.set_values({"region_collector.window_start": v})
+        assert Config(p, data_dir=tmp_path / "data").value("region_collector.window_start") == hhmm(v)
+    assert '"23:45"' in p.read_text()
+    for bad in ("24:00", "9", "ab:cd", "12:60"):
+        with pytest.raises(ValueError):
+            cfg.set_values({"region_collector.window_start": bad})
+    assert RG.parse_hhmm(1320) == 1320 and RG.parse_hhmm("22:00") == 1320
+
+
+def test_ignore_window_runs_any_time(tmp_path):
+    m = FakeMesh(routes={K9: [("45c1", 1)]}, regions={K9: ["*"]})
+    now = datetime.now(RG.TZ)
+    win = {"window_start": f"{(now.hour + 2) % 24:02d}:00", "window_end": f"{(now.hour + 3) % 24:02d}:00",
+           "ignore_window": True}
+    col = make(tmp_path, [node(K9, "K9")], m, rc=win)
+    assert run(col.run_pass())["answered"] == 1
+    st = col.status()
+    assert st["ignore_window"] and st["in_window"] is True

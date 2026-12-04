@@ -242,9 +242,12 @@ SECTIONS = [
              "Repeaters that don't answer back off exponentially.",
      "fields": [
         F("enabled", "bool", "Enabled", False, "Run the collector on its schedule. Needs the bot's transmit switch on."),
-        F("window_start", "str", "Window start (HH:MM)", "01:00",
-          "Local time the collector may start. Start = end means all day; a window may cross midnight."),
-        F("window_end", "str", "Window end (HH:MM)", "06:00", "Local time it stops starting new repeaters."),
+        F("ignore_window", "bool", "Run any time (ignore schedule)", False,
+          "Override the window and days below: run whenever the mesh is quiet. Turn off to go back to the schedule."),
+        F("window_start", "time", "Window start", "01:00",
+          "24-hour local time (America/Indiana/Indianapolis) the collector may start. Start = end means all day; "
+          "a window may cross midnight (22:00 to 06:00)."),
+        F("window_end", "time", "Window end", "06:00", "Local time it stops starting new repeaters."),
         F("days", "list", "Days", [], "Days it may run (mon, tue, ...), one per line. Empty = every day."),
         F("pass_interval_min", "float", "Pass every (min)", 10,
           "How often a pass starts inside the window. Each pass asks up to 'Repeaters per pass'.", 1, 1440),
@@ -385,6 +388,26 @@ def channel_field(key: str) -> F | None:
     return next((f for f in CHANNEL_FIELDS if f.key == key), None)
 
 
+def hhmm(value: Any, label: str = "time") -> str:
+    """'7:5', '07:05' or minutes after midnight (YAML 1.1 reads an unquoted 22:00 as 1320) -> 'HH:MM'."""
+    if isinstance(value, bool):
+        raise ValueError(f"{label}: use HH:MM (24-hour)")
+    if isinstance(value, (int, float)):
+        m = int(value)
+    else:
+        h, sep, mm = str(value).strip().partition(":")
+        try:
+            m = int(h) * 60 + int(mm or 0) if sep else -1
+            ok = sep and 0 <= int(h) <= 23 and 0 <= int(mm) <= 59
+        except ValueError:
+            ok = False
+        if not ok:
+            raise ValueError(f"{label}: use HH:MM (24-hour), got {value!r}")
+    if not 0 <= m < 1440:
+        raise ValueError(f"{label}: use HH:MM (24-hour), got {value!r}")
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
 def coerce(f: F, value: Any) -> Any:
     """Convert a value from the UI (or YAML) to the field's type, checking bounds. Raises ValueError."""
     t = f.type
@@ -410,6 +433,8 @@ def coerce(f: F, value: Any) -> Any:
         if value not in f.choices:
             raise ValueError(f"{f.label}: must be one of {', '.join(f.choices)}")
         return value
+    if t == "time":
+        return hhmm(value, f.label)
     if t == "list":
         if isinstance(value, str):
             value = value.splitlines()
