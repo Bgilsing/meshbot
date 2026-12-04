@@ -25,6 +25,7 @@ from .profiles import ProfileStore, describe
 from . import resources as R
 from .mesh import Incoming, Mesh
 from .meshdata import MeshTools, ago as ago_text
+from .regions import RegionCollector
 from .public import GROUPS
 
 log = logging.getLogger("meshbot")
@@ -143,6 +144,10 @@ class Bot:
         self._ra_err = ""                                  # last repeater alert loop error (logged once)
         self._ra_lock = asyncio.Lock()
         self.engagement = E.Engagement(DATA / "engagement.json")
+        self.last_activity = 0.0                           # last live message heard or sent (region collector)
+        self.regions = RegionCollector(cfg, self.mesh, self.meshtools, DATA, bot_busy=self.busy_since)
+        self._rc_err = ""
+        self._rc_task: asyncio.Task | None = None
 
     # ---------- small persistent state ----------
     def _load_state(self) -> dict:
@@ -165,6 +170,8 @@ class Bot:
 
     # ---------- intake ----------
     async def on_message(self, inc: Incoming) -> None:
+        if inc.live:
+            self.last_activity = time.time()
         self.cfg.reload()
         if inc.dm:
             ch = self.cfg.dm_profile(inc.sender)
@@ -979,6 +986,38 @@ class Bot:
                 every = 30
             await asyncio.sleep(max(5.0, every) * 60)
 
+    # ---------- region collector ----------
+    def busy_since(self) -> float:
+        """When the bot last heard a live message or sent a reply (the collector waits for quiet after it)."""
+        return max([self.last_activity] + [s[0] for s in self.sent[-5:]])
+
+    def run_regions_now(self) -> dict:
+        """Dashboard "Run now": one pass in the background, ignoring the time window (not the quiet checks)."""
+        if self.regions.running or (self._rc_task and not self._rc_task.done()):
+            return {"started": False, "note": "already running"}
+        self._rc_task = asyncio.create_task(self.regions.run_pass(ignore_window=True))
+        return {"started": True}
+
+    async def region_loop(self) -> None:
+        """Every region_collector.pass_interval_min, run a pass (it checks the window and quiet itself)."""
+        await asyncio.sleep(90)  # let the companion connect
+        while True:
+            try:
+                self.cfg.reload()
+                if self.cfg.value("region_collector.enabled"):
+                    await self.regions.run_pass()
+                self._rc_err = ""
+            except Exception as e:
+                msg = f"{type(e).__name__}: {e}"
+                if msg != self._rc_err:
+                    log.warning("region collector pass failed: %s", msg)
+                self._rc_err = msg
+            try:
+                every = float(self.cfg.value("region_collector.pass_interval_min"))
+            except (TypeError, ValueError):
+                every = 10
+            await asyncio.sleep(max(1.0, every) * 60)
+
     def channel_tip(self, ch: dict) -> str:
         """The periodic channel post: how to get help, plus the next tip in rotation, in one packet."""
         bot = self.cfg.bot_name
@@ -1086,6 +1125,7 @@ class Bot:
                        "recent": [{"ts": a[0], "source": a[1], "flood": a[2], "error": a[3]}
                                   for a in list(self.adverts)[-5:]]},
             "repeater_alerts": self.repeater_alert_status(),
+            "region_collector": {**self.regions.status(), "loop_error": self._rc_err or None},
             "features": {"new": self.features.open_count()},
             "profiles": self.profiles.count(),
             "resources": self.resources.count(),
@@ -1118,7 +1158,7 @@ class Bot:
         await start_web(self)
         await start_public(self)
         await asyncio.gather(self.mesh.run(), self.heartbeat(), self.prune(), self.advert_loop(),
-                             self.repeater_alert_loop(),
+                             self.repeater_alert_loop(), self.region_loop(),
                              self.tip_loop())
 
 

@@ -49,7 +49,7 @@ class Secrets:
     """Secrets set from the web UI, in data/secrets.json (mode 600). Values never leave the server.
 
     Keys: "llm_api_key", "openhop_api_key", "qrz_username"/"qrz_password", "repeaterbook_token",
-    "guest_passwords" ("Name=password" lines), "web_password_hash",
+    "guest_passwords" ("Name=password" lines), "web_password_hash", "region_mqtt_password",
     "channel:<channel name>" (32 hex chars).
     """
 
@@ -337,6 +337,19 @@ def validate(data: dict) -> None:
         for k in CHANNEL_KEYS:
             if ch.get(k) is not None:
                 coerce(channel_field(k), ch[k])
+    rc = data.get("region_collector") or {}
+    if isinstance(rc, dict):
+        from .regions import parse_hhmm
+        for k in ("window_start", "window_end"):
+            if rc.get(k) not in (None, ""):
+                try:
+                    parse_hhmm(rc[k])
+                except ValueError:
+                    raise ValueError(f"Region collector: {k} must be HH:MM (got {rc[k]!r})")
+        bad = [d for d in rc.get("days") or [] if str(d).strip().lower()[:3] not in
+               ("mon", "tue", "wed", "thu", "fri", "sat", "sun")]
+        if bad:
+            raise ValueError(f"Region collector: unknown day {bad[0]!r}")
     ra = data.get("repeater_alerts") or {}
     ra_chan = str(ra.get("channel") or "").strip() if isinstance(ra, dict) else ""
     if isinstance(ra, dict) and ra.get("enabled") and ra_chan and ra_chan.lower() not in names:

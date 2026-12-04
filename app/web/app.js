@@ -117,7 +117,8 @@ function directCard(s) {
       h("div", {}, "DM replies"), h("div", {}, `${d.replies_last_hour || 0} this hour · ${(d.conversations || []).length} conversations (30 d)`),
       h("div", {}, "Last advert"), h("div", {}, a.last ? `${ago(a.last)} (${a.last_source})` : "none yet"),
       h("div", {}, "Schedule"), h("div", {}, a.interval_h ? `every ${a.interval_h} h, ${a.flood ? "flood" : "zero-hop"}` : "off"),
-      h("div", {}, "Repeater alerts"), h("div", {}, repeaterAlertLine(s.repeater_alerts))),
+      h("div", {}, "Repeater alerts"), h("div", {}, repeaterAlertLine(s.repeater_alerts)),
+      h("div", {}, "Region collector"), h("div", {}, regionLine(s.region_collector))),
     ...(a.recent || []).filter(r => r.error).slice(-2).map(r => h("div", { class: "small", style: "color:var(--bad)" }, `${ago(r.ts)}: ${r.error}`)),
     h("div", { class: "row", style: "margin-top:6px" }, h("button", { onclick: async e => {
       if (!confirm(`Send a ${a.flood ? "flood" : "zero-hop"} advert now?`)) return;
@@ -140,6 +141,21 @@ function repeaterAlertLine(r) {
       } finally { e.target.disabled = false; } } }, "Check now"),
     r.error ? h("div", { class: "small", style: "color:var(--bad)" }, r.error) : "",
     lc && lc.text && !lc.posted ? h("div", { class: "muted small" }, `Would post: ${lc.text}`) : "");
+}
+
+// Region collector: progress plus a "Run now" button (ignores the time window, not the quiet checks).
+function regionLine(r) {
+  if (!r) return "";
+  const l = r.last, bits = [r.enabled ? `window ${r.window}${r.in_window ? " (open)" : ""}` : "off",
+    `${r.answered} answered`, `${r.failing} failing`];
+  if (r.outbox) bits.push(`${r.outbox} unpublished`);
+  return h("span", {}, bits.join(" · "), " ",
+    h("button", { class: "small", disabled: r.running, onclick: async e => {
+      e.target.disabled = true;
+      const x = await api("POST", "/api/regions/run");
+      toast(x.started ? "Region pass started" : x.note); } }, r.running ? "Running..." : "Run now"),
+    l ? h("div", { class: "muted small" }, `Last pass ${ago(l.ts)}: asked ${l.asked || 0}, answered ${l.answered || 0}, published ${l.published || 0}` + (l.note ? ` (${l.note})` : "")) : "",
+    r.error || r.loop_error ? h("div", { class: "small", style: "color:var(--bad)" }, r.error || r.loop_error) : "");
 }
 
 function meshCard(m) {
@@ -778,6 +794,7 @@ TABS.settings = async main => {
   // Secrets first: they're what people come here for on day one.
   const key = h("input", { type: "password", placeholder: sec.llm_api_key ? "(set; type to replace)" : "sk-...", autocomplete: "off", style: "width:320px" });
   const ohKey = h("input", { type: "password", placeholder: sec.openhop_api_key ? "(set; type to replace)" : "API token", autocomplete: "off", style: "width:320px" });
+  const rcPw = h("input", { type: "password", placeholder: sec.region_mqtt_password ? "(set)" : "password", autocomplete: "new-password" });
   const qrzUser = h("input", { type: "text", placeholder: sec.qrz ? "(set) username" : "QRZ username", autocomplete: "off", style: "width:160px" });
   const qrzPass = h("input", { type: "password", placeholder: "QRZ password", autocomplete: "off", style: "width:160px" });
   const rbToken = h("input", { type: "password", placeholder: sec.repeaterbook_token ? "(set; type to replace)" : "app_...", autocomplete: "off", style: "width:320px" });
@@ -829,6 +846,14 @@ TABS.settings = async main => {
           finally { ev.target.disabled = false; ev.target.textContent = "Test"; } } }, "Test"),
         sec.repeaterbook_token ? h("button", { class: "danger", onclick: async () => { if (!confirm("Clear the RepeaterBook token?")) return;
           state.settings = await api("POST", "/api/secrets", { repeaterbook_token: null }); showTab("settings"); } }, "Clear") : "")),
+    h("label", { class: "field" }, h("div", {}, "Region collector MQTT password", h("div", { class: "help" },
+        "For the broker login in Settings > Region collector (publishes region answers to CoreScope). ",
+        sec.region_mqtt_password ? "Set." : "Not set.")),
+      h("div", { class: "row" }, rcPw,
+        h("button", { class: "primary", onclick: async () => { if (!rcPw.value) return;
+          state.settings = await api("POST", "/api/secrets", { region_mqtt_password: rcPw.value }); toast("MQTT password saved"); showTab("settings"); } }, "Save"),
+        sec.region_mqtt_password ? h("button", { class: "danger", onclick: async () => { if (!confirm("Clear the region collector MQTT password?")) return;
+          state.settings = await api("POST", "/api/secrets", { region_mqtt_password: null }); showTab("settings"); } }, "Clear") : "")),
     h("label", { class: "field" }, h("div", {}, "Repeater guest passwords", h("div", { class: "help" },
         "One per line: Repeater name=password. Used by radio queries; others use the default guest password in Mesh data. ",
         (sec.guest_passwords || []).length ? `Set for: ${sec.guest_passwords.join(", ")}. Saving replaces the whole list.` : "None set.")),

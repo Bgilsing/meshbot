@@ -427,6 +427,51 @@ class Mesh:
             "status", pubkey, lambda t: mc.commands.req_status_sync(pubkey, timeout=t, min_timeout=min(5, t)),
             timeout, attempts)
 
+    @property
+    def self_key(self) -> str | None:
+        """The companion's own public key (lowercase hex), once connected."""
+        pk = (self.mc.self_info or {}).get("public_key") if self.mc else None
+        return str(pk).lower() if pk else None
+
+    async def regions_once(self, contact: dict, timeout: float) -> dict | None:
+        """One ANON REGIONS request over the contact's stored direct route (repeaters ignore it flooded).
+        Returns {"regions": [...], "text": raw csv, "clock": repeater RTC or None}, or None when nothing came back.
+        The reply is tag(4) + clock(4) + csv; the library strips the tag, so the first 4 bytes left are the clock."""
+        mc = self._need()
+        res = await mc.commands.req_regions_async(contact, timeout=timeout)
+        if res is None or res.type == EventType.ERROR:
+            return None
+        tag = res.payload["expected_ack"].hex()
+        ev = await mc.dispatcher.wait_for_event(EventType.BINARY_RESPONSE, attribute_filters={"tag": tag},
+                                                timeout=timeout)
+        if ev is None:
+            return None
+        data = bytes.fromhex(ev.payload.get("data") or "")
+        head, body = data[:4], data[4:]
+        clock = int.from_bytes(head, "little") if len(head) == 4 and head.hex() != tag else None
+        text = body.decode("utf-8", "ignore").strip("\x00").strip()
+        return {"regions": [r.strip() for r in text.split(",") if r.strip()], "text": text, "clock": clock}
+
+    async def status_once(self, pubkey: str, timeout: float) -> dict | None:
+        """One status request over the stored route, no flood fallback (unlike status_req): used to tell a dead
+        route from a repeater that just doesn't answer REGIONS."""
+        mc = self._need()
+        r = await mc.commands.req_status_sync(pubkey, timeout=timeout, min_timeout=min(5, timeout))
+        return r or None
+
+    async def set_path(self, contact: dict, path_hex: str, hash_mode: int) -> bool:
+        """Store a direct route for a contact on the companion. True when accepted."""
+        mc = self._need()
+        r = await mc.commands.change_contact_path(contact, path_hex, hash_mode)
+        return r is not None and r.type != EventType.ERROR
+
+    async def reset_path(self, pubkey: str) -> None:
+        """Forget the stored route (next request floods)."""
+        try:
+            await self._need().commands.reset_path(pubkey)
+        except Exception as e:
+            log.debug("reset_path %s failed: %s", pubkey[:8], e)
+
     async def path_discovery(self, pubkey: str, timeout: float, attempts: int = 3) -> dict | None:
         mc = self._need()
 

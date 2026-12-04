@@ -127,7 +127,7 @@ class MeshTools:
     async def cs(self, path: str, params: dict | None = None, ttl: float | None = None):
         return await self._get(str(self._m("corescope_url")).rstrip("/") + path, params, ttl=ttl)
 
-    async def oh(self, endpoint: str, params: dict | None = None):
+    async def oh(self, endpoint: str, params: dict | None = None, ttl: float | None = None):
         if endpoint not in OPENHOP_GET:
             raise T.ToolError(f"openHop endpoint {endpoint} is not allowed")
         key = self.cfg.openhop_api_key
@@ -135,7 +135,7 @@ class MeshTools:
             raise T.ToolError("no openHop API key is set (Settings > Secrets), so the home repeater's own stats "
                               "are unavailable")
         data = await self._get(str(self._m("openhop_url")).rstrip("/") + "/api/" + endpoint, params,
-                               headers={"X-API-Key": key})
+                               headers={"X-API-Key": key}, ttl=ttl)
         if isinstance(data, dict) and data.get("success") is False:
             raise T.ToolError(f"openHop: {str(data.get('error'))[:150]}")
         return data.get("data", data) if isinstance(data, dict) else data

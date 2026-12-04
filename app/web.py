@@ -188,6 +188,15 @@ async def post_logout(request):
 
 
 @web.middleware
+async def static_mw(request: web.Request, handler):
+    """Static files: browsers must revalidate (ETag) every load, so an update shows without a hard refresh."""
+    resp = await handler(request)
+    if request.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@web.middleware
 async def error_mw(request: web.Request, handler):
     try:
         return await handler(request)
@@ -241,7 +250,8 @@ def settings_payload(cfg) -> dict:
                         "repeaterbook_token": bool(cfg.secrets.get("repeaterbook_token")),
                         "guest_passwords": [l.partition("=")[0].strip() for l in
                                             (cfg.secrets.get("guest_passwords") or "").splitlines() if l.strip()],
-                        "web_password": bool(cfg.secrets.get("web_password_hash"))},
+                        "web_password": bool(cfg.secrets.get("web_password_hash")),
+                        "region_mqtt_password": bool(cfg.secrets.get("region_mqtt_password"))},
             "config_error": cfg.last_error}
 
 
@@ -333,6 +343,9 @@ async def post_secrets(request):
     if "repeaterbook_token" in body:
         cfg.secrets.set("repeaterbook_token", (body["repeaterbook_token"] or "").strip() or None)
         log.info("RepeaterBook token %s from web", "updated" if body["repeaterbook_token"] else "cleared")
+    if "region_mqtt_password" in body:
+        cfg.secrets.set("region_mqtt_password", (body["region_mqtt_password"] or "").strip() or None)
+        log.info("region collector MQTT password %s from web", "updated" if body["region_mqtt_password"] else "cleared")
     if "guest_passwords" in body:
         text = "\n".join(l.strip() for l in str(body["guest_passwords"] or "").splitlines() if l.strip())
         bad = [l for l in text.splitlines() if "=" not in l]
@@ -554,6 +567,19 @@ async def repeater_alerts_check(request):
         raise ValueError(str(e))
 
 
+@routes.get("/api/regions")
+async def regions_list(request):
+    """Region collector: per-repeater state (regions, last outcome, next try)."""
+    bot = request.app[BOT]
+    return J({"status": bot.regions.status(), "nodes": bot.regions.table()})
+
+
+@routes.post("/api/regions/run")
+async def regions_run(request):
+    """Dashboard "Run now": one pass in the background, ignoring the time window but not the quiet checks."""
+    return J(request.app[BOT].run_regions_now())
+
+
 @routes.get("/api/features")
 async def features(request):
     bot = request.app[BOT]
@@ -662,7 +688,7 @@ async def logs(request):
 
 
 def make_app(bot) -> web.Application:
-    app = web.Application(middlewares=[auth_mw, error_mw], client_max_size=1024 * 1024)
+    app = web.Application(middlewares=[auth_mw, static_mw, error_mw], client_max_size=1024 * 1024)
     app[BOT] = bot
     app.add_routes(routes)
     app.router.add_static("/static/", STATIC)

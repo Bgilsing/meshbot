@@ -29,6 +29,8 @@ LoRa radio <-> openHop repeater --(companion protocol, TCP 127.0.0.1:5070)--> me
 - **Adverts** every 48 h (configurable), from a Dashboard button, or when a mesh user asks for one, so nodes can
   find the bot and DM it.
 - **New repeater alerts** (optional): a short post on a channel when new repeaters show up near a place you choose.
+- **Region collector** (optional): asks repeaters over the radio which regions they serve and publishes the answers
+  to CoreScope, so its map and Scope Audit show them.
 - **Model failover.** Each channel has a primary model (e.g. a fast cloud model) and a fallback (e.g. a local
   model). If the primary is unreachable, the fallback answers and is told the internet may be down.
 - **Tools**, switched per channel:
@@ -204,6 +206,36 @@ None of these add a packet to a reply, and only the opt-in channel tip is unsoli
   they're announced once the channel goes live or announce.
 - The Dashboard shows the state and has a "Check now" button. It runs the same check with the same caps and modes,
   so it can't be used to get around them. The known and pending repeaters are kept in `data/state.json`.
+
+### Region collector
+- Optional (Settings > Region collector, off by default). Repeaters answer an anonymous REGIONS request with the
+  region (scope) names they serve, but only over a direct route. Observers already report this for repeaters they
+  hear directly; the collector reaches repeaters a few relays away and publishes each answer to CoreScope's
+  client-regions MQTT topic, `meshcore/client/<companion key>/regions` (CoreScope needs `"clientRegions":
+  {"enabled": true}`). Answers show on CoreScope's node pages, the map's region filter and the Scope Audit page.
+- **When it runs:** a pass every `pass_interval_min` inside `window_start`-`window_end` (local time; equal times mean
+  all day; the window may cross midnight) on the listed `days`. Before every repeater it checks the mesh is quiet:
+  the bot's transmit switch is on, nothing was sent or heard by the bot for `quiet_after_bot_s`, the home repeater's
+  airtime and packets/min are under `max_airtime_pct` / `max_rx_per_min` (needs the openHop key), the flood-login
+  cap and the radio budget left for the bot (`reserve_for_bot` of "Radio queries / hour"). If the mesh gets busy
+  mid-pass it stops and continues next pass. It shares the radio lock with the bot's own radio tools.
+- **Which repeaters:** those CoreScope heard within `heard_within_days`, never asked first, then ones whose backoff
+  ran out, then answered ones older than `refresh_days`; nearest first within each group. Names starting with 🚫,
+  the bot's own node and anything in `exclude` are skipped.
+- **Routes:** a stored route is used only if a request over it was answered before and it starts at one of
+  `allowed_first_hops` (hex key prefixes, e.g. your rooftop repeater). Otherwise the bot floods a guest login so the
+  companion learns a fresh route; a route through another first hop is flooded once more, then rejected, and one with
+  more than `max_hops` relays is skipped. Afterwards the contact is always reset to flood.
+- **Asking:** up to `region_attempts` requests `retry_gap_s` apart (repeaters answer at most 4 anonymous requests per
+  3 minutes from everyone, so keep it low). Silence is classified with one status request: if the repeater answers
+  that, it is reachable but doesn't answer REGIONS (likely firmware before 1.12) and waits 4x longer; if not, the route
+  is dropped after `distrust_after` such visits and re-learned by flooding. Failures back off from `retry_backoff_h`,
+  doubling each time, up to `max_backoff_days`.
+- **Publishing:** with the broker login `mqtt_username` (password in Secrets). Answers that can't be published stay in
+  an outbox and are sent on the next pass. Lock the topic down at the broker: anonymous clients should not be able to
+  write `meshcore/client/#`, or anyone could inject region answers.
+- The Dashboard shows progress and has a "Run now" button (ignores the window, not the quiet checks); `/api/regions`
+  lists every repeater's answer, last outcome and next try. State is in `data/regions.json`.
 
 ### Feature requests
 - When someone asks for something the bot can't do but that could plausibly be built (a new data source, command
