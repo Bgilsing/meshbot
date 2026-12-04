@@ -420,6 +420,15 @@ DEFS["follow_feature"] = {
         "follow": {"type": "boolean", "description": "true to follow (the usual case), false to stop updates"}},
         "required": ["id", "follow"]}}
 
+DEFS["scan_repeater"] = {
+    "description": "Queue a repeater for a region (scope) scan: the bot asks it over the radio which regions it "
+                   "serves, publishes the answer to the mesh map, and DMs the asker the result. Only when someone "
+                   "asks to scan / check / refresh a repeater's regions or scopes.",
+    "parameters": {"type": "object", "properties": {
+        "repeater": {"type": "string", "description": "The repeater's name as heard on the mesh, or a hex key "
+                                                      "prefix (at least 4 characters)"}},
+        "required": ["repeater"]}}
+
 MESH_TOOLS = ("mesh_node", "mesh_nodes", "mesh_overview", "mesh_hops", "repeater_status", "repeater_neighbors")
 
 
@@ -441,6 +450,8 @@ def enabled_tools(channel: dict) -> list[str]:
         names += ["request_feature", "add_feature_note"]
     if channel.get("profiles"):
         names.append("my_profile")
+    if channel.get("mesh_data") and channel.get("_region_requests"):
+        names.append("scan_repeater")
     if channel.get("feature_requests") and channel.get("_follow_features"):  # set by Brain.decide from settings
         names.append("follow_feature")
     return names
@@ -458,6 +469,7 @@ HELP = {
     "request_feature": "Ask for something new: if I can't do it, I log it for the developer",
     "add_feature_note": "Add detail to a feature request: 'add to #3: ...'",
     "follow_feature": "Follow a feature request for DM updates: 'follow #3' / 'unfollow #3'",
+    "scan_repeater": "Scan a repeater's regions for the map: 'scan regions on <repeater>'",
     "my_profile": "Remember your location and units (by DM): 'remember my zip 62701'",
 }
 
@@ -490,6 +502,8 @@ def summarize_args(name: str, args: dict) -> str:
         return " ".join(str(args.get(k) or "") for k in ("action", "location", "units", "about")).strip()[:200]
     if name == "follow_feature":
         return f"#{args.get('id')} {'unfollow' if args.get('follow') is False else 'follow'}"
+    if name == "scan_repeater":
+        return str(args.get("repeater") or "")[:200]
     if name == "hamtools":
         return f"{args.get('topic') or ''} {args.get('location') or ''}".strip()[:200]
     return str(args.get("query") or args.get("url") or args.get("location") or args.get("callsign")

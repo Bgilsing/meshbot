@@ -154,6 +154,10 @@ def tool_rules(channel: dict, max_calls: int) -> str:
         out.append("- When someone asks to follow, watch, get updates on, or unfollow a feature request, call "
                    "follow_feature with its number (follow=false to stop). Whoever submits a request already follows "
                    "it; others can say 'follow #N'.")
+    if "scan_repeater" in names:
+        out.append("- When someone asks you to scan, check or refresh a repeater's regions (scopes), call "
+                   "scan_repeater with its name, then pass on what it says (queued, or the result if it was "
+                   "scanned recently).")
     if "send_advert" in names:
         out.append("- send_advert broadcasts your advert so nodes can add you as a contact and send you direct "
                    "messages. Call it only when someone asks you to advert / advertise / announce yourself, then "
@@ -283,6 +287,7 @@ class Brain:
         self.feature_note_hook = None  # set by Bot: async (channel, args) -> (text, meta)
         self.profile_hook = None  # set by Bot: async (channel, args) -> (text, meta)
         self.follow_hook = None  # set by Bot: async (channel, args) -> (text, meta)
+        self.region_hook = None  # (channel, args) -> (text, meta): scan_repeater
         self.hass = HassTools(self)
         self.callsigns = CallsignLookup(cfg, lambda: self.client)
 
@@ -414,7 +419,7 @@ class Brain:
 
     async def decide(self, system_prompt: str, channel: dict, msgs: list[Msg]) -> Decision:
         channel = {**channel, "_ha_defs": await self.hass.defs_for(channel),
-                   "_follow_features": bool(self.cfg.value("features.notify_followers"))}
+                   **self.cfg.tool_flags()}
         system, user = self.build_prompts(system_prompt, channel, msgs)
         d = await self._decide_raw(system, user, channel=channel)
         if channel.get("dm") and not d.error and not d.respond:
@@ -474,6 +479,10 @@ class Brain:
             if self.feature_note_hook is None:
                 raise T.ToolError("feature requests are not available")
             return await self.feature_note_hook(channel or {}, args)
+        if name == "scan_repeater":
+            if self.region_hook is None:
+                raise T.ToolError("region scans are not available")
+            return await self.region_hook(channel or {}, args)
         if name == "follow_feature":
             if self.follow_hook is None:
                 raise T.ToolError("following feature requests is not available")

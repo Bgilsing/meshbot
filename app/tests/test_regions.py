@@ -262,7 +262,7 @@ def test_quiet_gates(tmp_path):
     col.mt.stats = {"utilization_percent": 1.0, "rx_count": 102}
     col._rx = (time.time() - 60, 100)
     assert run(col.quiet()) == ""
-    for _ in range(6):
+    for _ in range(40):
         col.floods.append(time.time())
     assert run(col.quiet()) == "flood login cap reached"
     col.floods.clear()
@@ -322,3 +322,93 @@ def test_stops_mid_pass_when_the_bot_gets_busy(tmp_path):
     col.collect = collect
     out = run(col.run_pass())
     assert out["asked"] == 1 and out["note"].startswith("stopped: bot was active")
+
+
+def test_own_echoes_dont_stop_the_pass(tmp_path, monkeypatch):
+    """Packets heard while we transmit (our flood's echoes, replies) must not count as the mesh being busy: the
+    rate is measured only over the quiet end of the gap between repeaters."""
+    clock = {"t": 1_800_000_000.0}
+    monkeypatch.setattr(RG.time, "time", lambda: clock["t"])
+
+    async def sleep(s):
+        clock["t"] += s
+    monkeypatch.setattr(RG.asyncio, "sleep", sleep)
+    rx = {"n": 1000}
+    m = FakeMesh(routes={K9: [("45c1", 1)], TP: [("45c1", 1)], FAR: [("45c1", 1)]},
+                 regions={K9: ["*"], TP: ["*"], FAR: ["*"]})
+    orig = m.regions_once
+
+    async def noisy(contact, timeout):
+        rx["n"] += 50                     # our own request floods the home repeater with echoes
+        clock["t"] += 5
+        return await orig(contact, timeout)
+    m.regions_once = noisy
+    heard = lambda s: datetime.fromtimestamp(clock["t"] - s).astimezone().isoformat()
+    nodes = [{**node(pk, n), "last_heard": heard(600)} for pk, n in ((K9, "K9"), (TP, "TP"), (FAR, "Far"))]
+    nodes.append({**node("21" * 32, "Home openHop"), "last_heard": heard(60)})
+    col = make(tmp_path, nodes, m, openhop_key=True, busy=0.0)
+
+    async def oh(endpoint, params=None, ttl=None):
+        return {"utilization_percent": 0.5, "rx_count": rx["n"], "public_key": "21" * 32}
+    col.mt.oh = oh
+    out = run(col.run_pass())
+    assert out["asked"] == 3 and out["answered"] == 3 and not out["note"]
+    assert "21" * 32 not in col.state.data["nodes"]           # openHop's own node is never asked
+
+
+def test_scan_request_jumps_the_queue_and_backoff_even_outside_the_window(tmp_path):
+    m = FakeMesh(routes={K9: [("45c1", 1)], TP: [("45c1", 1)]}, regions={K9: ["*,nei"], TP: ["*"]})
+    now = datetime.now(RG.TZ)
+    win = {"window_start": f"{(now.hour + 2) % 24:02d}:00", "window_end": f"{(now.hour + 3) % 24:02d}:00"}
+    col = make(tmp_path, [node(K9, "K9"), node(TP, "TP")], m, rc=win)
+    col.state.node(TP).update(asked=1, fails=3, next_due=time.time() + 86400)   # backing off
+    done = []
+
+    async def hook(req, res):
+        done.append((req["name"], res.get("regions"), [b["name"] for b in req["by"]]))
+    col.on_request_done = hook
+    r = col.request(node(TP, "TP"), "Alice", "aabbcc")
+    assert r == {"position": 1, "already": False} and col.wake.is_set()
+    assert col.request(node(TP, "TP"), "Bob", None)["already"]                  # second asker joins
+    out = run(col.run_pass())
+    assert out["asked"] == 1 and out["answered"] == 1                            # only the request, K9 waits
+    assert done == [("TP", ["*"], ["Alice", "Bob"])] and col.requests() == []
+    assert "recent" in col.request(node(TP, "TP"), "Carol", None)                # answered < 1 h ago
+
+
+def test_scan_request_limits_and_expiry(tmp_path):
+    col = make(tmp_path, [], FakeMesh(), rc={"requests_per_sender_per_day": 2, "max_pending_requests": 3})
+    col.request(node(K9, "K9"), "Alice", None)
+    col.request(node(TP, "TP"), "alice", None)
+    with pytest.raises(ValueError, match="scan requests for today"):
+        col.request(node(FAR, "Far"), "ALICE", None)
+    col.request(node(FAR, "Far"), "Bob", None)
+    with pytest.raises(ValueError, match="queue is full"):
+        col.request(node("ab" * 32, "X"), "Carol", None)
+    done = []
+
+    async def hook(req, res):
+        done.append(res["outcome"])
+    col.on_request_done = hook
+    for r in col.requests():
+        r["ts"] -= 2 * 86400
+    run(col._expire_requests(time.time()))
+    assert col.requests() == [] and len(done) == 3 and done[0].startswith("expired")
+
+
+def test_pick_repeater_and_regions_text():
+    from app.main import pick_repeater, regions_text
+    from app import tools as T
+    nodes = [{"public_key": "AB" * 32, "name": "Example.Net R5"}, {"public_key": "ab12" + "0" * 60, "name": "R50"},
+             {"public_key": "cd" * 32, "name": "Sonic"}]
+    assert pick_repeater(nodes, "example.net r5")["name"] == "Example.Net R5"
+    assert pick_repeater(nodes, "sonic")["public_key"] == "cd" * 32
+    assert pick_repeater(nodes, "cdcd")["name"] == "Sonic"
+    with pytest.raises(T.ToolError, match="matches 2"):
+        pick_repeater(nodes, "r5")
+    with pytest.raises(T.ToolError, match="no repeater"):
+        pick_repeater(nodes, "nowhere")
+    assert regions_text(["*"]) == "no named flood regions (only *)"
+    assert regions_text(["*", "us-in", "nei"]) == "us-in, nei (+ *)"
+    assert "scan_repeater" in T.enabled_tools({"mesh_data": True, "_region_requests": True})
+    assert "scan_repeater" not in T.enabled_tools({"mesh_data": True})

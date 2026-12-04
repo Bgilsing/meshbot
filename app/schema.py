@@ -250,7 +250,9 @@ SECTIONS = [
           "How often a pass starts inside the window. Each pass asks up to 'Repeaters per pass'.", 1, 1440),
         F("max_targets_per_run", "int", "Repeaters per pass", 10, "Most repeaters asked in one pass.", 1, 200),
         F("target_gap_s", "float", "Gap between repeaters (s)", 60,
-          "Pause after each repeater; the quiet check runs again before the next.", 0, 3600),
+          "Pause after each repeater; the quiet check runs again before the next, counting packets only over the "
+          "last 30 s of the pause so the echoes of its own requests don't count. Under 20 s skips the packet-rate "
+          "check.", 0, 3600),
         F("region_attempts", "int", "Region request tries", 2,
           "Tries per repeater per visit. Repeaters answer at most 4 anonymous requests per 3 minutes from everyone, "
           "so keep this low.", 1, 3),
@@ -274,6 +276,16 @@ SECTIONS = [
         F("heard_within_days", "float", "Only repeaters heard within (days)", 3,
           "CoreScope must have heard the repeater this recently.", 0.5, 30),
         F("exclude", "list", "Exclude", [], "Repeater names or hex key prefixes never to ask, one per line."),
+        F("user_requests", "bool", "Scan on request", True,
+          "People can ask the bot to scan a repeater now ('scan my repeater X for regions'), by DM or on a channel "
+          "with Mesh data tools on. A requested repeater skips its backoff and goes first; the requester gets the "
+          "result by DM. Still waits for the quiet checks."),
+        F("requests_anytime", "bool", "Requests ignore the window", True,
+          "Serve scan requests outside the time window too (only the requested repeaters)."),
+        F("requests_per_sender_per_day", "int", "Requests / sender / day", 3, "", 0, 50),
+        F("max_pending_requests", "int", "Most queued requests", 10, "", 1, 100),
+        F("request_expire_h", "float", "Give up on a request after (h)", 24,
+          "A request not served by then (mesh never quiet) is dropped and the requester told.", 1, 168),
         F("max_airtime_pct", "float", "Quiet: max airtime (%)", 10,
           "Don't transmit while the home repeater's airtime use is above this (needs the openHop key).", 1, 100),
         F("max_rx_per_min", "float", "Quiet: max packets/min", 6,
@@ -282,7 +294,7 @@ SECTIONS = [
           "Wait this long after the bot last sent or received a message.", 0, 3600),
         F("reserve_for_bot", "int", "Radio budget kept for the bot", 10,
           "Stop when 'Radio queries / hour' (Mesh data) has fewer than this many left.", 0, 60),
-        F("max_floods_per_hour", "int", "Max flood logins / hour", 6,
+        F("max_floods_per_hour", "int", "Max flood logins / hour", 40,
           "Flooded logins cost airtime across the whole mesh; this caps them.", 1, 60),
         F("mqtt_host", "str", "MQTT host", "127.0.0.1", "CoreScope's MQTT broker."),
         F("mqtt_port", "int", "MQTT port", 1883, "", 1, 65535),

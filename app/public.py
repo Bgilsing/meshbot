@@ -54,7 +54,7 @@ def _date(ts) -> str:
 
 def public_capabilities(bot) -> list[str]:
     """What the bot can do, from the direct-message settings (the tools anyone can reach by DM)."""
-    ch = {**bot.cfg.dm_profile("x"), "_follow_features": bool(bot.cfg.value("features.notify_followers"))}
+    ch = {**bot.cfg.dm_profile("x"), **bot.cfg.tool_flags()}
     return capabilities(ch)
 
 

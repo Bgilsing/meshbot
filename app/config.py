@@ -189,6 +189,12 @@ class Config:
     def channel_by_name(self, name: str) -> dict | None:
         return next((c for c in self.channels() if c["name"].lower() == name.lower()), None)
 
+    def tool_flags(self) -> dict:
+        """Settings-wide switches that turn model tools on or off everywhere (merged into a channel dict)."""
+        return {"_follow_features": bool(self.value("features.notify_followers")),
+                "_region_requests": bool(self.value("region_collector.enabled"))
+                and bool(self.value("region_collector.user_requests"))}
+
     def dm_profile(self, sender: str) -> dict:
         """A channel-shaped settings dict for a direct-message conversation ("@<sender>")."""
         prof = self.channel_defaults()

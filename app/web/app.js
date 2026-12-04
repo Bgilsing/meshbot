@@ -103,7 +103,15 @@ function ensureModelList() {
 const inheritOf = (f, vals) => vals[f.inherit_from || "defaults." + f.key];
 const fmtVal = v => Array.isArray(v) ? v.join(", ") : String(v);
 
-// Mesh data card: source health, radio query budget and the last few transmitting queries.
+// Card heading with links to the Settings sections behind it: title("X", ["direct", "DMs"], ["advert", "Adverts"]).
+// A bare section id gets the label "Settings".
+function cardTitle(title, ...links) {
+  return h("h2", {}, h("span", {}, title), h("span", { class: "card-links small" },
+    ...links.map((l, i) => { const [id, label] = Array.isArray(l) ? l : [l, "Settings"];
+      return [i ? " · " : "", h("a", { href: "#settings:" + id, title: "Open these settings" }, label + " \u203a")]; })));
+}
+
+// Direct messages and adverts: DM mode, reply count, advert schedule and a "Send advert" button.
 function directCard(s) {
   const d = s.direct || {}, a = s.advert || {};
   const sel = h("select", { onchange: async e => {
@@ -111,14 +119,12 @@ function directCard(s) {
     toast(`Direct messages: ${e.target.value}`); e.target.blur(); } },
     ...["live", "shadow", "off"].map(m => h("option", { value: m }, m)));
   sel.value = d.mode || "shadow";
-  return h("div", { class: "card" }, h("h2", {}, "Direct messages & adverts"),
+  return h("div", { class: "card" }, cardTitle("Direct messages & adverts", ["direct", "DMs"], ["advert", "Adverts"]),
     h("div", { class: "kv" },
       h("div", {}, "DM mode"), h("div", {}, sel),
       h("div", {}, "DM replies"), h("div", {}, `${d.replies_last_hour || 0} this hour · ${(d.conversations || []).length} conversations (30 d)`),
       h("div", {}, "Last advert"), h("div", {}, a.last ? `${ago(a.last)} (${a.last_source})` : "none yet"),
-      h("div", {}, "Schedule"), h("div", {}, a.interval_h ? `every ${a.interval_h} h, ${a.flood ? "flood" : "zero-hop"}` : "off"),
-      h("div", {}, "Repeater alerts"), h("div", {}, repeaterAlertLine(s.repeater_alerts)),
-      h("div", {}, "Region collector"), h("div", {}, regionLine(s.region_collector))),
+      h("div", {}, "Schedule"), h("div", {}, a.interval_h ? `every ${a.interval_h} h, ${a.flood ? "flood" : "zero-hop"}` : "off")),
     ...(a.recent || []).filter(r => r.error).slice(-2).map(r => h("div", { class: "small", style: "color:var(--bad)" }, `${ago(r.ts)}: ${r.error}`)),
     h("div", { class: "row", style: "margin-top:6px" }, h("button", { onclick: async e => {
       if (!confirm(`Send a ${a.flood ? "flood" : "zero-hop"} advert now?`)) return;
@@ -128,40 +134,54 @@ function directCard(s) {
 }
 
 // New repeater alerts: state plus a "Check now" button (same caps and modes as the scheduled check).
-function repeaterAlertLine(r) {
-  if (!r || !r.enabled) return h("span", { class: "muted" }, "off");
-  const lc = r.last_check, bits = [r.channel || "no channel",
-    r.seeded ? `last post ${r.last_post ? ago(r.last_post) : "never"}` : "not seeded yet", `${r.pending} pending`];
-  return h("span", {}, bits.join(" · "), " ",
-    h("button", { class: "small", onclick: async e => {
+function repeaterAlertCard(r) {
+  r = r || {};
+  const lc = r.last_check;
+  return h("div", { class: "card" }, cardTitle("New repeater alerts", "repeater_alerts"),
+    h("div", { class: "kv" },
+      h("div", {}, "Status"), h("div", {}, r.enabled ? "on" : h("span", { class: "muted" }, "off")),
+      h("div", {}, "Channel"), h("div", {}, r.channel || h("span", { class: "muted" }, "none")),
+      h("div", {}, "Last post"), h("div", {}, r.seeded ? (r.last_post ? ago(r.last_post) : "never") : "not seeded yet"),
+      h("div", {}, "Pending"), h("div", {}, r.pending || 0),
+      h("div", {}, "Last check"), h("div", {}, lc ? `${ago(lc.ts)}: ${lc.in_radius ?? "?"} in range, ${lc.new ?? 0} new` + (lc.note ? ` (${lc.note})` : "") : "not yet")),
+    r.error ? h("div", { class: "small", style: "color:var(--bad);margin-top:4px" }, r.error) : "",
+    lc && lc.text && !lc.posted ? h("div", { class: "muted small", style: "margin-top:4px" }, `Would post: ${lc.text}`) : "",
+    r.enabled ? h("div", { class: "row", style: "margin-top:6px" }, h("button", { onclick: async e => {
       e.target.disabled = true;
       try {
         const x = await api("POST", "/api/repeater_alerts/check");
         toast(`${x.in_radius} repeaters in range, ${x.new} new` + (x.posted ? ", posted" : x.note ? ` (${x.note})` : ""));
       } finally { e.target.disabled = false; } } }, "Check now"),
-    r.error ? h("div", { class: "small", style: "color:var(--bad)" }, r.error) : "",
-    lc && lc.text && !lc.posted ? h("div", { class: "muted small" }, `Would post: ${lc.text}`) : "");
+      h("span", { class: "muted small" }, "Same caps and modes as the scheduled check.")) : "");
 }
 
 // Region collector: progress plus a "Run now" button (ignores the time window, not the quiet checks).
-function regionLine(r) {
+function regionCard(r) {
   if (!r) return "";
-  const l = r.last, bits = [r.enabled ? `window ${r.window}${r.in_window ? " (open)" : ""}` : "off",
-    `${r.answered} answered`, `${r.failing} failing`];
-  if (r.outbox) bits.push(`${r.outbox} unpublished`);
-  return h("span", {}, bits.join(" · "), " ",
-    h("button", { class: "small", disabled: r.running, onclick: async e => {
-      e.target.disabled = true;
-      const x = await api("POST", "/api/regions/run");
-      toast(x.started ? "Region pass started" : x.note); } }, r.running ? "Running..." : "Run now"),
-    l ? h("div", { class: "muted small" }, `Last pass ${ago(l.ts)}: asked ${l.asked || 0}, answered ${l.answered || 0}, published ${l.published || 0}` + (l.note ? ` (${l.note})` : "")) : "",
-    r.error || r.loop_error ? h("div", { class: "small", style: "color:var(--bad)" }, r.error || r.loop_error) : "");
+  const l = r.last;
+  return h("div", { class: "card" }, cardTitle("Region collector", "region_collector"),
+    h("div", { class: "kv" },
+      h("div", {}, "Status"), h("div", {}, r.running ? "running a pass" : r.enabled ? "on" : h("span", { class: "muted" }, "off")),
+      h("div", {}, "Window"), h("div", {}, r.window, r.in_window ? " (open now)" : r.in_window === false ? " (closed)" : " (invalid)"),
+      h("div", {}, "Repeaters"), h("div", {}, `${r.answered} answered · ${r.failing} failing · ${r.known} tried`),
+      h("div", {}, "Flood logins"), h("div", {}, `${r.floods_last_hour} this hour`),
+      r.outbox ? [h("div", {}, "Unpublished"), h("div", { style: "color:var(--warn)" }, r.outbox)] : "",
+      (r.requests || []).length ? [h("div", {}, "Scan requests"), h("div", {}, r.requests.map(q =>
+        `${q.name} (${q.by.join(", ") || "?"}, ${ago(q.ts)})`).join(" · "))] : "",
+      h("div", {}, "Last pass"), h("div", {}, l ? `${ago(l.ts)}: asked ${l.asked || 0}, answered ${l.answered || 0}, published ${l.published || 0}` + (l.note ? ` (${l.note})` : "") : "not yet")),
+    r.error || r.loop_error ? h("div", { class: "small", style: "color:var(--bad);margin-top:4px" }, r.error || r.loop_error) : "",
+    h("div", { class: "row", style: "margin-top:6px" },
+      h("button", { disabled: r.running, onclick: async e => {
+        e.target.disabled = true;
+        const x = await api("POST", "/api/regions/run");
+        toast(x.started ? "Region pass started" : x.note); } }, r.running ? "Running..." : "Run now"),
+      h("span", { class: "muted small" }, "Ignores the time window, not the quiet checks.")));
 }
 
 function meshCard(m) {
   if (!m) return "";
   const out = h("div", { class: "muted small" });
-  return h("div", { class: "card" }, h("h2", {}, "Mesh data"),
+  return h("div", { class: "card" }, cardTitle("Mesh data", "mesh"),
     h("div", { class: "kv" },
       h("div", {}, "openHop key"), h("div", {}, m.openhop_key_set ? "set" : h("span", { style: "color:var(--warn)" }, "not set")),
       h("div", {}, "Radio queries"), h("div", {}, `${m.radio_last_hour} / ${m.radio_max_per_hour} this hour`)),
@@ -207,12 +227,12 @@ TABS.dashboard = async main => {
       s.config_error ? h("div", { class: "card", style: "border-color: var(--bad)" },
         h("b", {}, "config.yaml has an error; the last good config is still in use: "), s.config_error) : "",
       h("div", { class: "grid" },
-        h("div", { class: "card" }, h("h2", {}, "Transmit"),
+        h("div", { class: "card" }, cardTitle("Transmit", "general"),
           h("div", { class: "row" }, h("label", { class: "switch" }, enabled, h("span")),
             h("span", { class: "big" }, s.enabled ? "On" : "Off")),
           h("div", { class: "muted small", style: "margin-top:8px" },
             "Off = keep deciding and logging, never transmit. Channels in shadow mode never transmit either way.")),
-        h("div", { class: "card" }, h("h2", {}, "Companion"),
+        h("div", { class: "card" }, cardTitle("Companion", "companion"),
           h("div", { class: "row" }, h("span", { class: "dot " + (c.connected ? "ok" : "bad") }),
             h("span", { class: "big" }, c.connected ? (c.name || "connected") : "disconnected")),
           h("div", { class: "muted small", style: "margin-top:8px" }, c.address, " · ", c.sent_packets, " packets sent since start",
@@ -222,7 +242,7 @@ TABS.dashboard = async main => {
             `Companion is "${c.name}" but bot_name is "${s.bot_name}". `,
             h("button", { onclick: async () => { await api("POST", "/api/rename_companion"); toast("Companion renamed"); draw(true); } },
               `Rename companion to ${s.bot_name}`)) : ""),
-        h("div", { class: "card" }, h("h2", {}, "Models"),
+        h("div", { class: "card" }, cardTitle("Models", "llm"),
           ...s.models.map(m => {
             const state = m.held_for_s ? "bad" : m.ok === false ? "warn" : m.ok ? "ok" : "";
             return h("div", { style: "margin-bottom:8px" },
@@ -242,7 +262,9 @@ TABS.dashboard = async main => {
             h("span", { class: "muted small" }, "A passing test also ends a failover hold."))),
         meshCard(s.mesh_data),
         directCard(s),
-        h("div", { class: "card" }, h("h2", {}, "Last 24 hours"),
+        repeaterAlertCard(s.repeater_alerts),
+        regionCard(s.region_collector),
+        h("div", { class: "card" }, cardTitle("Last 24 hours", ["defaults", "Channel defaults"]),
           h("div", { class: "kv" },
             h("div", {}, "Heard"), h("div", {}, s.last_24h.heard),
             h("div", {}, "Sent"), h("div", {}, d24.sent || 0),
@@ -250,7 +272,8 @@ TABS.dashboard = async main => {
             h("div", {}, "Silent"), h("div", {}, d24.silent || 0),
             h("div", {}, "Blocked/err"), h("div", {}, Object.entries(d24).filter(([k]) => /blocked|error|fail/.test(k)).reduce((a, [, v]) => a + v, 0)),
           ))),
-      h("div", { class: "card" }, h("h2", {}, "Channels"),
+      h("div", { class: "card" }, h("h2", {}, h("span", {}, "Channels"),
+        h("span", { class: "card-links small" }, h("a", { href: "#channels" }, "Channels tab \u203a"))),
         s.channels.length ? h("table", {},
           h("tr", {}, h("th", {}, "Channel"), h("th", {}, "Slot"), h("th", {}, "Mode"), h("th", {}, "Eagerness"),
             h("th", {}, "Models"), h("th", {}, "Link"), h("th", {}, "Replies / hr"), h("th", {}, "Last reply")),
@@ -869,7 +892,7 @@ TABS.settings = async main => {
   const shownElsewhere = new Set(["hamtools.repeaterbook_contact"]);  // edited beside its token in Secrets
   for (const s of state.schema.sections) {
     const ctrls = s.fields.filter(f => !shownElsewhere.has((s.prefix ? s.prefix + "." : "") + f.key)).map(f => { const path = (s.prefix ? s.prefix + "." : "") + f.key; return [path, f, fieldControl(f, vals[path])]; });
-    main.append(h("div", { class: "card" }, h("h2", {}, s.title), s.id === "defaults" ? h("div", { class: "muted small" }, "Each channel uses these unless it overrides them on the Channels tab.") : "",
+    main.append(h("div", { class: "card", id: "set-" + s.id }, h("h2", {}, s.title), s.id === "defaults" ? h("div", { class: "muted small" }, "Each channel uses these unless it overrides them on the Channels tab.") : "",
       s.help ? h("div", { class: "muted small" }, s.help) : "",
       ...ctrls.map(([, f, c]) => h("label", { class: "field" }, h("div", {}, f.label, h("div", { class: "help" }, f.help)), c.el)),
       s.id === "home_assistant" ? hassCheck() : "",
@@ -925,7 +948,8 @@ TABS.advanced = async main => {
 };
 
 // ---------- routing ----------
-async function showTab(name) {
+async function showTab(target) {
+  let [name, anchor] = String(target || "").split(":");
   if (!TABS[name]) name = "dashboard";
   state.timers.forEach(clearInterval); state.timers = [];
   state.tab = name;
@@ -933,6 +957,8 @@ async function showTab(name) {
   if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
   const main = $("#main"); main.replaceChildren();
   try { await TABS[name](main); } catch (e) { main.append(h("div", { class: "card", style: "color:var(--bad)" }, "Error: " + e.message)); }
+  const el = anchor && document.getElementById("set-" + anchor);
+  if (el) { el.scrollIntoView({ block: "start" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); }
 }
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
 window.addEventListener("hashchange", () => { const t = location.hash.slice(1); if (t !== state.tab) showTab(t); });

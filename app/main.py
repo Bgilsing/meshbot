@@ -108,6 +108,29 @@ class LogBuffer(logging.Handler):
         self.lines.append((self.seq, record.levelname, self.format(record)))
 
 
+def regions_text(regions: list[str]) -> str:
+    named = [r for r in regions if r != "*"]
+    if not named:
+        return "no named flood regions (only *)"
+    return ", ".join(named) + (" (+ *)" if "*" in regions else "")
+
+
+def pick_repeater(nodes: list[dict], q: str) -> dict:
+    """The repeater meant by `q`: exact name, then hex key prefix (4+), then a unique name substring."""
+    ql = q.lower().strip()
+    hits = [n for n in nodes if str(n.get("name") or "").lower() == ql]
+    if not hits and len(ql) >= 4 and all(ch in "0123456789abcdef" for ch in ql):
+        hits = [n for n in nodes if str(n["public_key"]).lower().startswith(ql)]
+    if not hits:
+        hits = [n for n in nodes if ql in str(n.get("name") or "").lower()]
+    if len(hits) == 1:
+        return {**hits[0], "public_key": str(hits[0]["public_key"]).lower()}
+    if not hits:
+        raise T.ToolError(f"no repeater called {q!r} on the map")
+    names = ", ".join(sorted(str(n.get("name")) for n in hits)[:6])
+    raise T.ToolError(f"{q!r} matches {len(hits)} repeaters ({names}); which one?")
+
+
 class Bot:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -146,6 +169,8 @@ class Bot:
         self.engagement = E.Engagement(DATA / "engagement.json")
         self.last_activity = 0.0                           # last live message heard or sent (region collector)
         self.regions = RegionCollector(cfg, self.mesh, self.meshtools, DATA, bot_busy=self.busy_since)
+        self.regions.on_request_done = self.region_request_done
+        self.brain.region_hook = self.region_request
         self._rc_err = ""
         self._rc_task: asyncio.Task | None = None
 
@@ -321,7 +346,7 @@ class Bot:
 
     def tools_here(self, ch: dict) -> list[str]:
         """Tool names on in this conversation, plus "help" when the help command is."""
-        names = T.enabled_tools({**ch, "_follow_features": bool(self.cfg.value("features.notify_followers"))})
+        names = T.enabled_tools({**ch, **self.cfg.tool_flags()})
         return names + (["help"] if ch.get("help_command", True) else [])
 
     def plan_tip(self, ch: dict, sender: str, out: dict, used: set, asked: str = "") -> str:
@@ -383,7 +408,7 @@ class Bot:
 
     def help_text(self, ch: dict, sender: str) -> str:
         """What 'help' answers: the capabilities here, the hamtools hint for hams, the public page link."""
-        caps = T.capabilities({**ch, "_follow_features": bool(self.cfg.value("features.notify_followers"))})
+        caps = T.capabilities({**ch, **self.cfg.tool_flags()})
         text = ("I can: " + "; ".join(caps) + ".") if caps else "I can answer questions from what I know."
         if "hamtools" in self.tools_here(ch) and callsign_in(sender):
             text += " Hams: ask for hamtools."
@@ -991,6 +1016,62 @@ class Bot:
         """When the bot last heard a live message or sent a reply (the collector waits for quiet after it)."""
         return max([self.last_activity] + [s[0] for s in self.sent[-5:]])
 
+    async def region_request(self, ch: dict, args: dict) -> tuple[str, dict]:
+        """The scan_repeater model tool: queue a repeater for a region scan; the result goes to the asker by DM."""
+        q = str(args.get("repeater") or "").strip()
+        if not q:
+            raise T.ToolError("which repeater? give its name or key prefix")
+        if not self.cfg.value("region_collector.enabled") or not self.cfg.value("region_collector.user_requests"):
+            raise T.ToolError("region scans are switched off by the operator")
+        try:
+            nodes = [n for n in await self.meshtools.nodes() if n.get("role") == "repeater"
+                     and len(str(n.get("public_key") or "")) == 64 and not str(n.get("name") or "").startswith("🚫")]
+        except Exception as e:
+            raise T.ToolError(f"can't read the node list right now: {e}")
+        node = pick_repeater(nodes, q)
+        name = str(ch.get("_sender") or ch.get("sender") or "").strip()
+        if ch.get("_dry_run"):
+            return f"Would queue {node['name']} for a region scan (playground: not queued).", {"dry_run": True}
+        if not self.cfg.enabled:
+            raise T.ToolError("transmitting is switched off by the operator right now")
+        key = (self.dm_keys.get(ch["name"]) if ch.get("dm") else await self.mesh.contact_key(name)) if name else None
+        try:
+            r = self.regions.request(node, name, key)
+        except ValueError as e:
+            raise T.ToolError(str(e))
+        if "recent" in r:
+            st = r["recent"]
+            return (f"{node['name']} was scanned {round((time.time() - st['answered']) / 60)} min ago: "
+                    f"{regions_text(st['regions'])}."), {"recent": True}
+        tail = (" I'll DM you the result, usually within 15 minutes." if key else
+                " I can't DM you yet (DM me or send an advert first), so ask me again later for the result.")
+        lead = "is already queued" if r["already"] else "is queued"
+        return f"{node['name']} {lead} for a region scan (#{r['position']} in line).{tail}", \
+            {"position": r["position"], "dm": bool(key)}
+
+    async def region_request_done(self, req: dict, res: dict) -> None:
+        """DM each requester the result of their scan (logged only when DMs aren't live or transmit is off)."""
+        if res.get("regions") is not None:
+            text = f"Region scan of {req['name']}: {regions_text(res['regions'])}. Published to the mesh map."
+        else:
+            out = str(res.get("outcome") or "no answer")
+            why = {"no login reply": "it didn't answer the login", "no regions reply":
+                   "it answered but not the region request (old firmware?)"}.get(out, out)
+            text = f"Region scan of {req['name']}: no result ({why}). I'll keep retrying on the normal schedule."
+        for b in req.get("by") or []:
+            who, key = str(b.get("name") or ""), b.get("key") or await self.mesh.contact_key(str(b.get("name") or ""))
+            conv, ch = dm_name(who), self.cfg.dm_profile(who)
+            text_b = cut_bytes(text, int(ch["packet_text_bytes"]))
+            if ch.get("mode") != "live" or not self.cfg.enabled or not key:
+                log.info("[%s] %s would DM %s: %s", conv, "NO KEY" if not key else "SHADOW", who, text_b)
+                continue
+            self.sent.append((time.time(), conv, ""))
+            if await self.mesh.send_dm(key, text_b):
+                self.history.add(conv, self.cfg.bot_name, text_b, own=True)
+                log.info("[%s] SENT %s", conv, text_b)
+            else:
+                log.warning("[%s] scan result DM to %s not delivered", conv, who)
+
     def run_regions_now(self) -> dict:
         """Dashboard "Run now": one pass in the background, ignoring the time window (not the quiet checks)."""
         if self.regions.running or (self._rc_task and not self._rc_task.done()):
@@ -1016,7 +1097,14 @@ class Bot:
                 every = float(self.cfg.value("region_collector.pass_interval_min"))
             except (TypeError, ValueError):
                 every = 10
-            await asyncio.sleep(max(1.0, every) * 60)
+            if self.regions.requests():
+                every = min(every, 2.0)  # someone is waiting: check again soon
+            self.regions.wake.clear()
+            try:  # a new scan request ends the wait early
+                await asyncio.wait_for(self.regions.wake.wait(), timeout=max(1.0, every) * 60)
+                await asyncio.sleep(20)  # let the bot finish its reply first
+            except asyncio.TimeoutError:
+                pass
 
     def channel_tip(self, ch: dict) -> str:
         """The periodic channel post: how to get help, plus the next tip in rotation, in one packet."""

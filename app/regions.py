@@ -6,7 +6,11 @@ request only over a direct route, so a route is learned by flooding a guest logi
 after a request over it got an answer, and only if its first hop is one of the allowed home repeaters. Silence is
 classified with one status probe: a status answer means the repeater is reachable but doesn't answer REGIONS (old
 firmware); no status means the route is bad, so it is dropped and re-learned by flooding next time. Every repeater
-backs off exponentially after failures. State lives in data/regions.json so restarts keep it."""
+backs off exponentially after failures. State lives in data/regions.json so restarts keep it.
+
+People can also ask the bot to scan a repeater (the scan_repeater tool): the request skips that repeater's backoff, goes
+first in the next pass (outside the window too, if allowed) and the result is handed to `on_request_done`, which DMs
+the requester."""
 from __future__ import annotations
 
 import asyncio
@@ -103,6 +107,8 @@ class RegionState:
             self.data = {}
         self.data.setdefault("nodes", {})
         self.data.setdefault("outbox", [])
+        self.data.setdefault("requests", [])   # [{pk, name, ts, by: [{name, key}]}] waiting for a scan
+        self.data.setdefault("req_log", [])    # [[ts, sender]] for the per-sender daily cap
         for pk in [k for k, v in self.data["nodes"].items() if not v.get("asked")]:
             del self.data["nodes"][pk]  # never asked: nothing worth keeping
 
@@ -130,13 +136,65 @@ class RegionCollector:
         self.publisher = publisher or MqttPublisher(cfg)
         self.floods: deque = deque(maxlen=200)       # times of flood logins
         self._rx: tuple[float, int] | None = None    # last (time, openHop rx_count)
+        self._home_key = ""                          # openHop's own node key (never a target)
         self._lock = asyncio.Lock()
+        self.wake = asyncio.Event()                  # set by a new scan request so the loop runs a pass soon
+        self.on_request_done = None                  # async (request, result) -> None, e.g. DM the requesters
         self.running = False
         self.last: dict = {}
         self.error = ""
 
     def c(self) -> dict:
         return self.cfg.section(SECTION)
+
+    # ----- scan requests -----
+    def requests(self) -> list[dict]:
+        return self.state.data["requests"]
+
+    def request(self, node: dict, sender: str, key: str | None) -> dict:
+        """Queue a scan of `node` for `sender`. Returns {"position", "already"} or, when it answered within the
+        last hour, {"recent": state}. Raises ValueError with a reason to tell the asker."""
+        c = self.c()
+        pk, now = str(node["public_key"]).lower(), time.time()
+        st = self.state.peek(pk)
+        if st.get("regions") is not None and now - float(st.get("answered") or 0) < 3600:
+            return {"recent": st}
+        who = sender.strip().lower()
+        log_ = self.state.data["req_log"] = [r for r in self.state.data["req_log"] if now - r[0] < 86400]
+        reqs = self.requests()
+        mine = next((r for r in reqs if r["pk"] == pk), None)
+        if mine:
+            if who and not any(b["name"].lower() == who for b in mine["by"]):
+                mine["by"].append({"name": sender, "key": key})
+                self.state.save()
+            return {"position": reqs.index(mine) + 1, "already": True}
+        if who and sum(1 for r in log_ if r[1] == who) >= int(c["requests_per_sender_per_day"]):
+            raise ValueError(f"you've used your {c['requests_per_sender_per_day']} scan requests for today")
+        if len(reqs) >= int(c["max_pending_requests"]):
+            raise ValueError("the scan queue is full right now; try again later")
+        reqs.append({"pk": pk, "name": str(node.get("name") or pk[:8]), "ts": now,
+                     "lat": node.get("lat"), "lon": node.get("lon"),
+                     "by": [{"name": sender, "key": key}] if who else []})
+        log_.append([now, who])
+        self.state.save()
+        self.wake.set()
+        log.info("scan requested for %s (%s) by %s", node.get("name"), pk[:8], sender or "?")
+        return {"position": len(reqs), "already": False}
+
+    async def _finish_request(self, req: dict, res: dict) -> None:
+        if req in self.requests():
+            self.requests().remove(req)
+        self.state.save()
+        if self.on_request_done:
+            try:
+                await self.on_request_done(req, res)
+            except Exception as e:
+                log.warning("scan request reply for %s failed: %s", req.get("name"), e)
+
+    async def _expire_requests(self, now: float) -> None:
+        limit = float(self.c()["request_expire_h"]) * 3600
+        for r in [r for r in self.requests() if now - float(r["ts"]) > limit]:
+            await self._finish_request(r, {"outcome": "expired: the mesh never got quiet enough"})
 
     # ----- gates -----
     async def quiet(self) -> str:
@@ -154,13 +212,9 @@ class RegionCollector:
             return "radio hourly budget reserved for the bot"
         if self.flood_count() >= int(c["max_floods_per_hour"]):
             return "flood login cap reached"
-        if not self.cfg.openhop_api_key:
+        st = await self._stats()
+        if st is None:
             return ""  # no openHop stats: only the bot-activity and budget gates apply
-        try:
-            st = await self.mt.oh("stats", ttl=0)
-        except Exception as e:
-            log.debug("openHop stats unavailable: %s", e)
-            return ""
         util = st.get("utilization_percent")
         if isinstance(util, (int, float)) and util > float(c["max_airtime_pct"]):
             return f"airtime {util:.1f}% > {float(c['max_airtime_pct']):g}%"
@@ -172,6 +226,28 @@ class RegionCollector:
                 if per_min > float(c["max_rx_per_min"]):
                     return f"mesh busy ({per_min:.1f} packets/min)"
         return ""
+
+    async def _stats(self) -> dict | None:
+        if not self.cfg.openhop_api_key:
+            return None
+        try:
+            st = await self.mt.oh("stats", ttl=0)
+        except Exception as e:
+            log.debug("openHop stats unavailable: %s", e)
+            return None
+        if st.get("public_key"):
+            self._home_key = str(st["public_key"]).lower()
+        return st
+
+    async def settle(self, wait: float) -> None:
+        """Wait `wait` seconds, restarting the packet count for the last up-to-30 s of it, so the rate the quiet
+        check sees covers only that quiet stretch, not the echoes of our own flood login and replies."""
+        window = min(30.0, wait)
+        await asyncio.sleep(wait - window)
+        st = await self._stats()
+        if st is not None and isinstance(st.get("rx_count"), int):
+            self._rx = (time.time(), st["rx_count"])
+        await asyncio.sleep(window)
 
     def flood_count(self) -> int:
         now = time.time()
@@ -187,7 +263,7 @@ class RegionCollector:
         for n in nodes:
             pk = str(n.get("public_key") or "").lower()
             name = str(n.get("name") or "")
-            if n.get("role") != "repeater" or len(pk) != 64 or pk == me or name.startswith("🚫"):
+            if n.get("role") != "repeater" or len(pk) != 64 or pk in (me, self._home_key) or name.startswith("🚫"):
                 continue
             if any(pk.startswith(x) or name.lower() == x for x in excl):
                 continue
@@ -230,17 +306,25 @@ class RegionCollector:
         c = self.c()
         now = time.time()
         out = {"asked": 0, "answered": 0, "published": 0, "note": ""}
-        if not ignore_window and not in_window(now, c["window_start"], c["window_end"], c["days"]):
+        await self._expire_requests(now)
+        in_win = ignore_window or in_window(now, c["window_start"], c["window_end"], c["days"])
+        reqs = list(self.requests()) if c["user_requests"] else []
+        if not in_win and not (reqs and c["requests_anytime"]):
             return {**out, "note": "outside the time window"}
         out["published"] += await self.flush_outbox()
+        await self.settle(30.0)  # fresh packet-rate baseline (also learns openHop's own key)
         why = await self.quiet()
         if why:
             return {**out, "note": why}
-        todo = await self.targets(now)
+        requested = {r["pk"]: r for r in reqs}
+        todo = [{"public_key": r["pk"], "name": r["name"], "role": "repeater", "lat": r.get("lat"),
+                 "lon": r.get("lon"), "_request": r} for r in reqs]
+        if in_win:
+            todo += [n for n in await self.targets(now) if n["public_key"] not in requested]
         out["due"] = len(todo)
-        for i, node in enumerate(todo[:int(c["max_targets_per_run"])]):
+        for i, node in enumerate(todo[:max(int(c["max_targets_per_run"]), len(reqs))]):
             if i:
-                await asyncio.sleep(float(c["target_gap_s"]))
+                await self.settle(float(c["target_gap_s"]))
                 self.cfg.reload()
                 c = self.c()
                 why = await self.quiet()
@@ -253,6 +337,8 @@ class RegionCollector:
                 out["answered"] += 1
                 out["published"] += await self.publish(res["payload"])
             self.state.save()
+            if node.get("_request"):
+                await self._finish_request(node["_request"], res)
         return out
 
     # ----- one repeater -----
@@ -405,7 +491,9 @@ class RegionCollector:
                 "answered": sum(1 for s in nodes.values() if s.get("regions") is not None),
                 "failing": sum(1 for s in nodes.values() if s.get("fails")),
                 "known": len(nodes), "outbox": len(self.state.data["outbox"]),
-                "floods_last_hour": self.flood_count(), "last": self.last or None, "error": self.error or None}
+                "floods_last_hour": self.flood_count(), "last": self.last or None, "error": self.error or None,
+                "requests": [{"name": r["name"], "ts": r["ts"], "by": [b["name"] for b in r["by"]]}
+                             for r in self.requests()]}
 
     def table(self) -> list[dict]:
         rows = [{"key": pk, **s} for pk, s in self.state.data["nodes"].items()]

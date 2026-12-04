@@ -117,3 +117,9 @@ body.login-page { min-height: 100vh; display: flex; align-items: center; justify
 .login-error { color: var(--bad); font-size: 13px; }
 header form.logout { margin-left: auto; }
 header form.logout button { font-size: 12px; padding: 4px 10px; }
+
+.card-links { font-weight: normal; }
+.card-links a { color: var(--muted); text-decoration: none; }
+.card-links a:hover { color: var(--accent, inherit); text-decoration: underline; }
+@keyframes flash { from { box-shadow: 0 0 0 2px var(--warn); } to { box-shadow: 0 0 0 2px transparent; } }
+.card.flash { animation: flash 2s ease-out; }

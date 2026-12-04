@@ -236,6 +236,11 @@ None of these add a packet to a reply, and only the opt-in channel tip is unsoli
   write `meshcore/client/#`, or anyone could inject region answers.
 - The Dashboard shows progress and has a "Run now" button (ignores the window, not the quiet checks); `/api/regions`
   lists every repeater's answer, last outcome and next try. State is in `data/regions.json`.
+- **Scan on request:** with `user_requests` on, anyone can ask the bot (by DM, or on a channel with Mesh data tools)
+  to scan a repeater, e.g. "scan regions on <repeater>" (the `scan_repeater` tool). The request skips that repeater's
+  backoff, goes first in the next pass (outside the window too, with `requests_anytime`) and the asker gets the
+  result by DM. A repeater answered within the last hour gets its stored answer straight away. Capped per sender per
+  day and in total; requests the mesh never gets quiet enough for are dropped after `request_expire_h`.
 
 ### Feature requests
 - When someone asks for something the bot can't do but that could plausibly be built (a new data source, command
