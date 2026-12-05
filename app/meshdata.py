@@ -79,7 +79,7 @@ class MeshTools:
         self.client = client or httpx.AsyncClient()
         self._cache: dict[str, tuple[float, object]] = {}
         self._home: tuple[str, tuple[float, float] | None] | None = None
-        self.radio_log: deque = deque(maxlen=200)    # (time, tool, node, outcome) for every transmission
+        self.radio_log: deque = deque(maxlen=1000)    # (time, tool, node, outcome) for every transmission
         self._radio_cache: dict[str, tuple[float, str, dict]] = {}
         self._radio_lock = asyncio.Lock()
         self.last_error: str | None = None
@@ -92,8 +92,9 @@ class MeshTools:
         return self.cfg.value(f"mesh.{key}")
 
     def radio_used_last_hour(self) -> int:
+        """The bot's own radio queries in the last hour (the region collector's are logged but have their own caps)."""
         now = time.time()
-        return sum(1 for r in self.radio_log if now - r[0] < 3600)
+        return sum(1 for r in self.radio_log if now - r[0] < 3600 and r[1] != "regions")
 
     # ---------- HTTP ----------
     async def _get(self, url: str, params: dict | None = None, headers: dict | None = None, ttl: float | None = None):

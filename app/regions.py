@@ -213,8 +213,8 @@ class RegionCollector:
         if idle < float(c["quiet_after_bot_s"]):
             return f"bot was active {idle:.0f}s ago"
         cap = int(self.cfg.value("mesh.radio_max_per_hour"))
-        if self.mt.radio_used_last_hour() + 4 > cap - int(c["reserve_for_bot"]):
-            return "radio hourly budget reserved for the bot"
+        if self.mt.radio_used_last_hour() > cap - int(c["reserve_for_bot"]):
+            return "the bot is using its radio budget"
         if self.flood_count() >= int(c["max_floods_per_hour"]):
             return "flood login cap reached"
         st = await self._stats()
@@ -226,7 +226,7 @@ class RegionCollector:
         rx, now = st.get("rx_count"), time.time()
         if isinstance(rx, int):
             prev, self._rx = self._rx, (now, rx)
-            if prev and 20 <= now - prev[0] <= 900 and rx >= prev[1]:
+            if prev and 10 <= now - prev[0] <= 900 and rx >= prev[1]:
                 per_min = (rx - prev[1]) / ((now - prev[0]) / 60)
                 if per_min > float(c["max_rx_per_min"]):
                     return f"mesh busy ({per_min:.1f} packets/min)"
@@ -245,10 +245,11 @@ class RegionCollector:
         return st
 
     async def settle(self, wait: float) -> None:
-        """Wait `wait` seconds, restarting the packet count for the last up-to-30 s of it, so the rate the quiet
-        check sees covers only that quiet stretch, not the echoes of our own flood login and replies."""
-        window = min(30.0, wait)
-        await asyncio.sleep(wait - window)
+        """Wait `wait` seconds, restarting the packet count after the first few, so the rate the quiet check sees
+        covers only the quiet end of the wait (at most 30 s), not the echoes of our own flood login and replies."""
+        pre = max(min(5.0, wait / 3), wait - 30.0)
+        window = wait - pre
+        await asyncio.sleep(pre)
         st = await self._stats()
         if st is not None and isinstance(st.get("rx_count"), int):
             self._rx = (time.time(), st["rx_count"])

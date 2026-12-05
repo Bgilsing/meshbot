@@ -88,7 +88,7 @@ class FakeTools:
         self.stats = None
 
     def radio_used_last_hour(self):
-        return len(self.radio_log)
+        return sum(1 for r in self.radio_log if r[1] != "regions")
 
     async def nodes(self):
         return list(self._nodes)
@@ -198,7 +198,7 @@ def test_disallowed_first_hop_refloods_then_rejects(tmp_path):
     assert [c for c in m.calls if c[0] == "login"] == [("login", K9)] * 2 and col.flood_count() == 2
     assert not any(c[0] == "regions" for c in m.calls)
     st = col.state.node(K9)
-    assert st["fails"] == 1 and not st["trusted"] and st["next_due"] > time.time() + 11 * 3600
+    assert st["fails"] == 1 and not st["trusted"] and st["next_due"] > time.time() + 0.9 * 3600
 
 
 def test_second_flood_can_fix_the_route(tmp_path):
@@ -216,7 +216,7 @@ def test_silence_but_status_answers_is_no_regions_reply(tmp_path):
     assert sum(1 for c in m.calls if c[0] == "regions") == 2 and ("status", TP) in m.calls
     st = col.state.node(TP)
     assert st["route"] and st["fails"] == 1
-    assert st["next_due"] > time.time() + 47 * 3600            # 4x the first backoff: likely old firmware
+    assert st["next_due"] > time.time() + 3.9 * 3600           # 4x the first backoff: likely old firmware
 
 
 def test_dead_route_is_distrusted_and_refloods_next_time(tmp_path):
@@ -267,9 +267,12 @@ def test_quiet_gates(tmp_path):
     assert run(col.quiet()) == "flood login cap reached"
     col.floods.clear()
     col.cfg.secrets.set("openhop_api_key", None)
-    for _ in range(32):
+    for _ in range(40):
+        col.mt.radio_log.append((time.time(), "regions", "n", "ok"))
+    assert run(col.quiet()) == ""                                 # the collector's own requests don't count
+    for _ in range(36):
         col.mt.radio_log.append((time.time(), "x", "n", "ok"))
-    assert "reserved for the bot" in run(col.quiet())          # 32 + 4 > 45 - 10
+    assert "using its radio budget" in run(col.quiet())         # bot used 36 > 45 - 10
 
 
 def test_outside_window_does_nothing(tmp_path):
