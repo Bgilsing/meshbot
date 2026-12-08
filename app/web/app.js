@@ -416,11 +416,13 @@ TABS.profiles = async main => {
   };
   main.append(h("div", { class: "card" },
     h("h2", {}, h("span", {}, "User profiles"), h("span", { class: "muted small" }, `${items.length} saved`)),
-    h("div", { class: "muted small" }, "What people asked the bot to remember about them by direct message: a location (their default for weather and local questions), units and a short line about themselves. Saving or viewing one is DM-only, because channel names can be spoofed; switch \"User profiles\" on per channel to let saved profiles personalize answers there. People can say \"clear my profile\" by DM any time. Stored in data/profiles.json."),
+    h("div", { class: "muted small" }, "What people asked the bot to remember about them by direct message: a location (their default for weather and local questions), units, a short line about themselves, and named attributes of their own (home repeater, bands...). Saving or viewing one is DM-only, because channel names can be spoofed; switch \"User profiles\" on per channel to let saved profiles personalize answers there. People can say \"clear my profile\" by DM any time. Stored in data/profiles.json."),
     items.length ? h("table", { style: "margin-top:8px" },
-      h("tr", {}, h("th", {}, "Name"), h("th", {}, "Location"), h("th", {}, "Units"), h("th", {}, "About"), h("th", {}, "Updated"), h("th", {}, "")),
+      h("tr", {}, h("th", {}, "Name"), h("th", {}, "Location"), h("th", {}, "Units"), h("th", {}, "About"), h("th", {}, "Attributes"), h("th", {}, "Updated"), h("th", {}, "")),
       ...items.map(p => h("tr", {}, h("td", {}, h("b", {}, p.name)), h("td", {}, p.location || ""), h("td", {}, p.units || ""),
-        h("td", { class: "small" }, p.about || ""), h("td", { class: "muted small" }, p.updated ? ago(p.updated) : ""),
+        h("td", { class: "small" }, p.about || ""),
+        h("td", { class: "small" }, ...Object.entries(p.attrs || {}).map(([k, v]) => h("div", {}, h("b", {}, k + ": "), v))),
+        h("td", { class: "muted small" }, p.updated ? ago(p.updated) : ""),
         h("td", {}, h("button", { onclick: () => del(p) }, "Delete")))))
       : h("div", { class: "muted", style: "margin-top:8px" }, "Nobody has saved a profile yet.")));
 };

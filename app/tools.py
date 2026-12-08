@@ -405,8 +405,8 @@ DEFS["send_advert"] = {
 
 DEFS["my_profile"] = {
     "description": "Show, save or forget what the user asked you to remember about them: their location (city, "
-                   "'City, ST' or ZIP code), preferred units, and a short line about themselves. Direct messages "
-                   "only.",
+                   "'City, ST' or ZIP code), preferred units, a short line about themselves, and named attributes "
+                   "of their own (home repeater, bands, favorite reply format...). Direct messages only.",
     "parameters": {"type": "object", "properties": {
         "action": {"type": "string", "enum": ["show", "set", "clear"],
                    "description": "show = read it back, set = save the fields given, clear = forget everything"},
@@ -415,8 +415,15 @@ DEFS["my_profile"] = {
         "units": {"type": "string", "description": "For set: imperial or metric. Empty = unchanged, 'none' = "
                                                    "forget it"},
         "about": {"type": "string", "description": "For set: a short line about them, e.g. 'ham since 2010, runs "
-                                                   "a solar repeater'. Empty = unchanged, 'none' = forget it"}},
-        "required": ["action", "location", "units", "about"]}}
+                                                   "a solar repeater'. Empty = unchanged, 'none' = forget it"},
+        "attributes": {"type": "array", "description": "For set: named things to remember, e.g. name 'home "
+                                                       "repeater', value 'W9XYZ 146.94'. Value 'none' forgets "
+                                                       "that one. Empty list = unchanged.",
+                       "items": {"type": "object", "properties": {
+                           "name": {"type": "string", "description": "Short attribute name, e.g. 'bands'"},
+                           "value": {"type": "string", "description": "What to remember, or 'none' to forget it"}},
+                           "required": ["name", "value"], "additionalProperties": False}}},
+        "required": ["action", "location", "units", "about", "attributes"]}}
 DEFS["follow_feature"] = {
     "description": "Sign the asker up for (or off) a direct message when a feature request's status changes "
                    "(planned, done...). Only when they ask to follow / watch / get updates on, or unfollow, a request.",
@@ -506,7 +513,10 @@ def summarize_args(name: str, args: dict) -> str:
     if name == "add_feature_note":
         return f"#{args.get('id')} {args.get('note') or ''}".strip()[:200]
     if name == "my_profile":
-        return " ".join(str(args.get(k) or "") for k in ("action", "location", "units", "about")).strip()[:200]
+        attrs = " ".join(f"{a.get('name')}={a.get('value')}" for a in args.get("attributes") or []
+                         if isinstance(a, dict))
+        bits = [str(args.get(k) or "") for k in ("action", "location", "units", "about")] + [attrs]
+        return " ".join(b for b in bits if b).strip()[:200]
     if name == "follow_feature":
         return f"#{args.get('id')} {'unfollow' if args.get('follow') is False else 'follow'}"
     if name == "scan_repeater":

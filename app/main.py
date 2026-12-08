@@ -858,8 +858,13 @@ class Bot:
             v = str(args.get(k) or "").strip()
             if v:
                 fields[k] = "" if v.lower() in ("none", "clear", "-") else v
-        if not fields:
-            raise T.ToolError("nothing to save: give a location, units or about")
+        attrs = {}
+        for a in args.get("attributes") or []:
+            if isinstance(a, dict) and str(a.get("name") or "").strip():
+                v = str(a.get("value") or "").strip()
+                attrs[str(a["name"]).strip()] = "" if v.lower() in ("none", "clear", "-", "") else v
+        if not fields and not attrs:
+            raise T.ToolError("nothing to save: give a location, units, about or a named attribute")
         if fields.get("units"):
             fields["units"] = fields["units"].strip().lower()
             if fields["units"] not in ("imperial", "metric"):
@@ -867,15 +872,19 @@ class Bot:
         tail = (" I use the location as their default for weather and local questions. They can say \"clear my "
                 "profile\" any time.")
         if dry:
-            merged = {**(self.profiles.get(who) or {}), **fields}
+            old = self.profiles.get(who) or {}
+            merged = {**old, **fields, "attrs": {k: v for k, v in {**(old.get("attrs") or {}), **attrs}.items() if v}}
             return f"Would save for {who}: {describe(merged) or 'nothing'}{note}." + tail, \
                 {"action": "set", "dry_run": True}
         try:
-            p = self.profiles.set(who, **fields)
+            p = self.profiles.set(who, **fields) if fields else None
+            if attrs:
+                p = self.profiles.set_attrs(who, attrs)
         except ValueError as e:
             raise T.ToolError(str(e))
-        log.info("profile of %s saved (%s)", who, ", ".join(sorted(fields)))
-        return f"Saved for {who}: {describe(p) or 'nothing'}." + tail, {"action": "set", "fields": sorted(fields)}
+        log.info("profile of %s saved (%s)", who, ", ".join(sorted(fields) + sorted(f"attr {k}" for k in attrs)))
+        return f"Saved for {who}: {describe(p) or 'nothing'}." + tail, \
+            {"action": "set", "fields": sorted(fields), "attributes": sorted(attrs)}
 
     def feature_url(self, fid: int | None = None) -> str:
         """The public feature list (Settings > Feature requests > Public page URL), optionally at one request."""

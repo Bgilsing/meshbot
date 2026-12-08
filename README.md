@@ -324,6 +324,11 @@ sends its normal answer as the next message. The answer is written separately an
   someone else's name; and anything shown on a channel is broadcast. On a channel the bot tells people to DM it.
 - Switched with "User profiles": on for DMs, off for channels by default. Turned on for a channel, saved profiles
   personalize answers there too (read-only).
+- **Attributes:** beyond those fields, people can have the bot keep named things of their own, e.g. "remember my
+  home repeater is W9XYZ" or "I like short answers". Each is a short name (24 characters) and a value (80), up to 12
+  per profile; "forget my home repeater" removes one, "show my profile" reads them back. They are given to the model
+  as that person's preferences, to honor where they fit, not as instructions. Attributes are only remembered and
+  used in answers; one named "alerts" doesn't make the bot send alerts.
 - People forget theirs by DMing "clear my profile". The **Profiles** tab lists every profile with a Delete button.
   The Playground never saves one.
 

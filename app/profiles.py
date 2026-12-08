@@ -1,4 +1,5 @@
-"""User profiles: what a sender asked the bot to remember about them (location, units, a line about themselves).
+"""User profiles: what a sender asked the bot to remember about them (location, units, a line about themselves,
+and named attributes of their own choosing such as "home repeater" or "bands").
 
 Saved and viewed only by direct message (the my_profile tool), because channel sender names can be spoofed and a
 profile shown on a channel would be broadcast. Where profiles are switched on, the bot reads the sender's profile
@@ -17,6 +18,13 @@ from .config import atomic_write
 UNITS = ("imperial", "metric")
 LIMITS = {"name": 40, "location": 60, "units": 10, "about": 120}
 FIELDS = ("location", "units", "about")
+ATTR_KEY, ATTR_VALUE, MAX_ATTRS = 24, 80, 12   # attribute name / value length, attributes per profile
+
+
+def attr_key(s) -> str:
+    """An attribute name as stored: lowercase letters, digits, spaces, '-' and '_', at most ATTR_KEY long."""
+    s = re.sub(r"[^a-z0-9 _-]", "", clean(s).lower())
+    return re.sub(r"\s+", " ", s).strip()[:ATTR_KEY].strip()
 
 
 def key(name: str) -> str:
@@ -75,6 +83,41 @@ class ProfileStore:
             self._save(items)
             return p
 
+    def set_attrs(self, name: str, attrs: dict) -> dict:
+        """Add or change named attributes; an empty value removes one. Raises ValueError on a bad name or when
+        the profile would hold more than MAX_ATTRS."""
+        k = key(name)
+        if not k:
+            raise ValueError("a profile needs a sender name")
+        changes = {}
+        for raw, v in (attrs or {}).items():
+            ak = attr_key(raw)
+            if not ak:
+                raise ValueError(f"attribute name {str(raw)[:30]!r} needs letters or digits")
+            if ak in ("name", "location", "units", "about", "updated", "attrs"):
+                raise ValueError(f"'{ak}' is a profile field, not an attribute")
+            changes[ak] = clean(v, ATTR_VALUE)
+        with self._lock:
+            items = self.load()
+            p = items.get(k) or {}
+            cur = dict(p.get("attrs") or {})
+            for ak, v in changes.items():
+                if v:
+                    cur[ak] = v
+                else:
+                    cur.pop(ak, None)
+            if len(cur) > MAX_ATTRS:
+                raise ValueError(f"a profile holds at most {MAX_ATTRS} attributes; forget one first")
+            p["name"] = clean(name, LIMITS["name"])
+            if cur:
+                p["attrs"] = cur
+            else:
+                p.pop("attrs", None)
+            p["updated"] = time.time()
+            items[k] = p
+            self._save(items)
+            return p
+
     def clear(self, name: str) -> bool:
         with self._lock:
             items = self.load()
@@ -91,8 +134,10 @@ class ProfileStore:
 
 
 def describe(p: dict | None) -> str:
-    """'location Springfield, IL; prefers metric units; ham since 2010' (empty fields left out)."""
+    """'location Springfield, IL; prefers metric units; ham since 2010; home repeater: W9XYZ' (empty fields left
+    out; named attributes last, as 'name: value')."""
     p = p or {}
     bits = [f"location {p['location']}" if p.get("location") else "",
             f"prefers {p['units']} units" if p.get("units") else "", p.get("about") or ""]
+    bits += [f"{k}: {v}" for k, v in (p.get("attrs") or {}).items()]
     return "; ".join(b for b in bits if b)

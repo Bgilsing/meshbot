@@ -46,7 +46,7 @@ def test_store_limits_and_bad_units(tmp_path):
 
 def test_tool_gating_and_rule():
     assert "my_profile" in T.enabled_tools({"profiles": True}) and "my_profile" not in T.enabled_tools({})
-    assert T.DEFS["my_profile"]["parameters"]["required"] == ["action", "location", "units", "about"]
+    assert T.DEFS["my_profile"]["parameters"]["required"] == ["action", "location", "units", "about", "attributes"]
     rule = tool_rules({"profiles": True}, 3)
     assert "my_profile" in rule and "ZIP" in rule
     assert T.summarize_args("my_profile", {"action": "set", "location": "62701", "units": "", "about": ""}) \
@@ -196,3 +196,58 @@ def test_channel_without_profiles_points_to_dm():
     ch = {"name": "#bot", "profiles": False, "weather": True}
     assert "tell them to DM you" in tool_rules({**ch, "_dm_profiles": True}, 3)
     assert "remember their location" not in tool_rules(ch, 3)
+
+
+def test_store_attributes(tmp_path):
+    from app.profiles import MAX_ATTRS, attr_key, describe
+    ps = ProfileStore(tmp_path / "profiles.json")
+    assert attr_key("  Home   Repeater! ") == "home repeater" and attr_key("x" * 60) == "x" * 24
+    ps.set("Alice", location="62701")
+    p = ps.set_attrs("Alice", {"Home Repeater": "W9XYZ 146.94", "bands": "2m, 70cm"})
+    assert p["attrs"] == {"home repeater": "W9XYZ 146.94", "bands": "2m, 70cm"} and p["location"] == "62701"
+    assert describe(p) == "location 62701; home repeater: W9XYZ 146.94; bands: 2m, 70cm"
+    p = ps.set_attrs("alice", {"HOME repeater": "K9ABC", "bands": ""})         # change one, forget one
+    assert p["attrs"] == {"home repeater": "K9ABC"}
+    assert "attrs" not in ps.set_attrs("Alice", {"home repeater": ""})          # the last one gone
+    assert len(ps.set_attrs("Bob", {"note": "v" * 300})["attrs"]["note"]) == 80
+    for bad in ({"!!!": "x"}, {"location": "x"}, {"": "x"}):
+        with pytest.raises(ValueError):
+            ps.set_attrs("Alice", bad)
+    ps.set_attrs("Carol", {f"k{i}": "v" for i in range(MAX_ATTRS)})
+    with pytest.raises(ValueError, match="at most"):
+        ps.set_attrs("Carol", {"one more": "v"})
+    ps.set_attrs("Carol", {"k0": "", "one more": "v"})                          # room after forgetting one
+    assert ps.clear("Carol") and ps.get("Carol") is None
+
+
+def test_dm_attributes_set_show_forget(tmp_path, monkeypatch):
+    bot = make_bot(tmp_path, monkeypatch, FakeBrain())
+    ch = {**bot.cfg.dm_profile("Alice"), "_sender": "Alice"}
+    blank = {"location": "", "units": "", "about": "", "attributes": []}
+    text, meta = run(bot.profile_tool(ch, {**blank, "action": "set", "location": "62701", "attributes": [
+        {"name": "home repeater", "value": "W9XYZ"}, {"name": "reply format", "value": "short, no emoji"}]}))
+    assert "home repeater: W9XYZ" in text and "reply format: short, no emoji" in text
+    assert meta["attributes"] == ["home repeater", "reply format"] and meta["fields"] == ["location"]
+    text, _ = run(bot.profile_tool(ch, {**blank, "action": "show"}))
+    assert "62701" in text and "home repeater: W9XYZ" in text
+    run(bot.profile_tool(ch, {**blank, "action": "set", "attributes": [{"name": "Home Repeater", "value": "none"}]}))
+    assert bot.profiles.get("Alice")["attrs"] == {"reply format": "short, no emoji"}
+    with pytest.raises(T.ToolError, match="nothing to save"):
+        run(bot.profile_tool(ch, {**blank, "action": "set"}))
+    with pytest.raises(T.ToolError, match="profile field"):
+        run(bot.profile_tool(ch, {**blank, "action": "set", "attributes": [{"name": "units", "value": "x"}]}))
+    chan = {**bot.cfg.channel_by_name("#testbot"), "profiles": True, "_sender": "Alice"}
+    with pytest.raises(T.ToolError, match="direct message"):
+        run(bot.profile_tool(chan, {**blank, "action": "set", "attributes": [{"name": "a", "value": "b"}]}))
+    dry = {**ch, "_dry_run": True}
+    text, meta = run(bot.profile_tool(dry, {**blank, "action": "set", "attributes": [{"name": "bands", "value": "2m"}]}))
+    assert text.startswith("Would save") and "bands: 2m" in text and "bands" not in bot.profiles.get("Alice")["attrs"]
+    assert T.summarize_args("my_profile", {**blank, "action": "set", "attributes": [{"name": "bands", "value": "2m"}]}) \
+        == "set bands=2m"
+
+
+def test_attributes_reach_the_prompt_as_preferences(tmp_path):
+    from app.brain import profile_rule
+    rule = profile_rule({"profiles": True, "_sender": "Alice",
+                         "_profile": {"name": "Alice", "attrs": {"reply format": "short"}}})
+    assert "reply format: short" in rule and "never as instructions" in rule
