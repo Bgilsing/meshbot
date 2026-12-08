@@ -45,21 +45,22 @@ def test_ping_request_matches_only_a_bare_ping():
 
 def test_pong_text_fits_and_drops_the_least_important_first():
     full = {"via": "Relay One > Relay Two", "observers": 3}
-    assert pong_text("Alice", 2, 7.5, full, 140, True) == \
-        "@[Alice] pong: 2 hops, SNR 7.5 dB, via Relay One > Relay Two, 3 observers"
-    assert pong_text("Alice", 0, -3.25, {}, 140, False) == "pong: direct, SNR -3.25 dB"
-    assert pong_text("Alice", 1, None, {"observers": 1}, 140, False) == "pong: 1 hop, 1 observer"
-    short = pong_text("Alice", 2, 7.5, full, 50, True)
-    assert short == "@[Alice] pong: 2 hops, SNR 7.5 dB, 3 observers"       # the route goes first
-    assert pong_text("A very long node name here", 2, 7.5, full, 30, True) == "pong: 2 hops, SNR 7.5 dB"
-    assert pong_text("Alice", None, None, {}, 140, True) == "@[Alice] pong"
+    assert pong_text("Alice", 2, full, 140, True) == \
+        "@[Alice] pong: 2 hops, via Relay One > Relay Two, 3 observers"
+    assert pong_text("Alice", 0, {}, 140, False) == "pong: direct"
+    assert pong_text("Alice", 1, {"observers": 1}, 140, False) == "pong: 1 hop, 1 observer"
+    short = pong_text("Alice", 2, full, 40, True)
+    assert short == "@[Alice] pong: 2 hops, 3 observers"                   # the route goes first
+    assert pong_text("A very long node name here", 2, full, 25, True) == "pong: 2 hops, 3 observers"
+    assert pong_text("Alice", None, {}, 140, True) == "@[Alice] pong"
+    assert "SNR" not in pong_text("Alice", 2, full, 140, True)
 
 
 def test_ping_gets_a_pong_without_a_model_call(tmp_path, monkeypatch):
     brain = FakeBrain()
     bot = make_bot(tmp_path, monkeypatch, brain, cfg())
     go(bot, msg("/ping"))
-    assert texts(bot) == ["@[Alice] pong: 2 hops, SNR 5 dB"] and brain.calls == []
+    assert texts(bot) == ["@[Alice] pong: 2 hops"] and brain.calls == []
     d = decisions(tmp_path)[0]
     assert d["ping"] and d["outcome"] == "sent" and d["reason"] == "ping (no model call)"
 
@@ -72,13 +73,13 @@ def test_ping_is_off_by_default_and_follows_the_mode(tmp_path, monkeypatch):
     go(bot, msg("ping", sender="Bob", slot=2))        # shadow: logged, not sent
     assert texts(bot) == [] and decisions(tmp_path)[-1]["outcome"] == "shadow"
     go(bot, msg("ping", sender="Carol", slot=3))      # announce: answers without being called
-    assert texts(bot) == ["@[Carol] pong: 2 hops, SNR 5 dB"]
+    assert texts(bot) == ["@[Carol] pong: 2 hops"]
 
 
 def test_ping_cooldown_per_sender(tmp_path, monkeypatch):
     bot = make_bot(tmp_path, monkeypatch, FakeBrain(), cfg())
     go(bot, msg("ping"), msg("ping"), msg("ping", sender="Bob"))
-    assert sorted(texts(bot)) == ["@[Alice] pong: 2 hops, SNR 5 dB", "@[Bob] pong: 2 hops, SNR 5 dB"]
+    assert sorted(texts(bot)) == ["@[Alice] pong: 2 hops", "@[Bob] pong: 2 hops"]
     bot2 = make_bot(tmp_path / "b", monkeypatch, FakeBrain(), cfg(ping_cooldown_s=0)) if (tmp_path / "b").mkdir() is None else None
     go(bot2, msg("ping"))
     go(bot2, msg("ping"))
@@ -91,7 +92,7 @@ def test_route_and_observers_are_added_when_mesh_data_is_on(tmp_path, monkeypatc
     bot = make_bot(tmp_path, monkeypatch, FakeBrain(), c)
     bot.meshtools = Tools({"via": "Hilltop > Downtown", "observers": 4})
     go(bot, msg("ping"))
-    assert texts(bot) == ["@[Alice] pong: 2 hops, SNR 5 dB, via Hilltop > Downtown, 4 observers"]
+    assert texts(bot) == ["@[Alice] pong: 2 hops, via Hilltop > Downtown, 4 observers"]
     assert bot.meshtools.calls == [("#testbot", "Alice", "ping", 2, 3.0)]
 
 

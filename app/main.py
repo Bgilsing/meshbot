@@ -98,14 +98,13 @@ def ping_request(text: str, bot_name: str) -> bool:
     return bool(re.fullmatch(r"[/!]?ping[\s.!?]*", t))
 
 
-def pong_text(sender: str, hops: int | None, snr: float | None, heard: dict, limit: int, mention: bool) -> str:
-    """'@[Alice] pong: 2 hops, SNR 7.5 dB, via A > B, 3 observers' in at most `limit` bytes; the least important
-    facts are dropped first when it doesn't fit."""
+def pong_text(sender: str, hops: int | None, heard: dict, limit: int, mention: bool) -> str:
+    """'@[Alice] pong: 2 hops, via A > B, 3 observers' in at most `limit` bytes; the least important facts are
+    dropped first when it doesn't fit. No SNR: the bot's radio only ever measures the last hop to itself, which
+    says nothing about the sender."""
     facts = []
     if hops is not None:
         facts.append("direct" if hops == 0 else f"{hops} hop{'' if hops == 1 else 's'}")
-    if snr is not None:
-        facts.append(f"SNR {snr:g} dB")
     if heard.get("via"):
         facts.append(f"via {heard['via']}")
     if heard.get("observers"):
@@ -117,7 +116,7 @@ def pong_text(sender: str, hops: int | None, snr: float | None, heard: dict, lim
             text = head + (": " + ", ".join(keep) if keep else "")
             if blen(text) <= limit or not keep:
                 break
-            keep.pop(2 if len(keep) > 2 else -1)  # the route first (longest), then from the end
+            keep.pop(1 if len(keep) > 2 else -1)  # the route first (longest), then from the end
         if blen(text) <= limit:
             return text
     return "pong"
@@ -567,7 +566,7 @@ class Bot:
             heard = await self.meshtools.heard(name, trigger.sender, trigger.text, trigger.hops,
                                                float(self.cfg.value("ping_wait_s")))
         limit = part_budget(int(ch["packet_text_bytes"]), self.cfg.bot_name, 1, not ch.get("dm"))
-        text = pong_text(trigger.sender, trigger.hops, trigger.snr, heard, limit, mention=not ch.get("dm"))
+        text = pong_text(trigger.sender, trigger.hops, heard, limit, mention=not ch.get("dm"))
         reason = "ping (no model call)"
         rec = {"time": datetime.now().astimezone().isoformat(timespec="seconds"), "channel": name,
                "mode": ch.get("mode"), "eagerness": ch.get("eagerness"), "model": "", "fallback": False,

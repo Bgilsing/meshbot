@@ -259,9 +259,9 @@ reaches the same list through the `mesh_channels` tool.
 
 Switch "'ping' command" on per channel (Channels tab) or for direct messages. A message that is only `ping`, `/ping`
 or `!ping` then gets one packet back, without a model call:
-`@[Sender] pong: 2 hops, SNR 7.5 dB, via Hilltop > Downtown, 3 observers`.
+`@[Sender] pong: 2 hops, via Hilltop > Downtown, 3 observers`.
 
-- Hops and signal are what the bot's own radio saw. With Mesh data tools on for the channel, the relays the ping came
+- The hop count is what the bot's own radio saw. With Mesh data tools on for the channel, the relays the ping came
   through and the number of observers that heard it come from CoreScope; the pong waits up to `ping_wait_s` for
   CoreScope to ingest the packet and goes out without them otherwise.
 - It follows the channel's mode and rate limits (only logged in shadow), and on an announce channel it answers
