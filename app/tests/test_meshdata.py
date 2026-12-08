@@ -17,6 +17,13 @@ from .test_pipeline import CFG
 NOW = time.time()
 
 
+@pytest.fixture(autouse=True)
+def frozen_clock(monkeypatch):
+    """Ages here are measured from NOW (set at import), so hold the clock there: otherwise "2m ago" turns into
+    "3m ago" once the whole suite takes more than a minute to reach this file."""
+    monkeypatch.setattr(time, "time", lambda: NOW)
+
+
 def iso(secs_ago):
     return datetime.fromtimestamp(NOW - secs_ago, timezone.utc).isoformat().replace("+00:00", "Z")
 

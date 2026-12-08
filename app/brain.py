@@ -163,6 +163,9 @@ def tool_rules(channel: dict, max_calls: int) -> str:
         out.append("- send_advert broadcasts your advert so nodes can add you as a contact and send you direct "
                    "messages. Call it only when someone asks you to advert / advertise / announce yourself, then "
                    "say whether it went out.")
+    if "profile_link" in names:
+        out.append("- When someone asks for a link or a web page to edit their profile, call profile_link; it sends "
+                   "the link itself as a separate message, so just say it's on its way. Never write a link yourself.")
     if "my_profile" in names:
         out.append("- When someone asks you to remember, update, show or forget their location, units or info about "
                    "themselves, call my_profile (a ZIP code is a valid location). Anything else they want kept "
@@ -294,6 +297,7 @@ class Brain:
         self.profile_hook = None  # set by Bot: async (channel, args) -> (text, meta)
         self.follow_hook = None  # set by Bot: async (channel, args) -> (text, meta)
         self.region_hook = None  # (channel, args) -> (text, meta): scan_repeater
+        self.profile_link_hook = None  # (channel) -> (text, meta): profile_link
         self.hass = HassTools(self)
         self.callsigns = CallsignLookup(cfg, lambda: self.client)
 
@@ -485,6 +489,10 @@ class Brain:
             if self.feature_note_hook is None:
                 raise T.ToolError("feature requests are not available")
             return await self.feature_note_hook(channel or {}, args)
+        if name == "profile_link":
+            if self.profile_link_hook is None:
+                raise T.ToolError("profile links are not available")
+            return await self.profile_link_hook(channel or {})
         if name == "scan_repeater":
             if self.region_hook is None:
                 raise T.ToolError("region scans are not available")

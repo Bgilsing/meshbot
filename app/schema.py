@@ -348,6 +348,18 @@ SECTIONS = [
           "People can say 'follow #N' to get a direct message when you change that request's status. DMs only go "
           "out while Direct messages are live; otherwise they're logged."),
     ]},
+    {"id": "profile_links", "title": "Profile edit links", "prefix": "profile_links",
+     "help": "People can DM 'edit my profile' to get a private one-time link to a web page where they change their "
+             "saved profile. Needs the public page (PUBLIC_PORT) published at Settings > Feature requests > Public "
+             "page URL, and User profiles on for direct messages. A profile belongs to the radio that first saved "
+             "it; another node using the same name can't read or change it (Profiles tab > Release key undoes that "
+             "for a replaced radio).",
+     "fields": [
+        F("enabled", "bool", "Enabled", True, "Off = no links are sent; profiles are still managed by DM."),
+        F("minutes", "float", "Link works for (min)", 30, "The link stops working after this long, or once saved.",
+          5, 1440),
+        F("per_hour", "int", "Links per person per hour", 3, "", 1, 60),
+    ]},
     {"id": "node_personas", "title": "Node personas", "prefix": "node_personas",
      "help": "Greet chosen nodes in character: when a node whose name contains a rule's text sends a message, the bot "
              "first sends one short line written the way the rule says, then its normal answer as the next message. "

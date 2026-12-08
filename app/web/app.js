@@ -423,7 +423,10 @@ TABS.profiles = async main => {
         h("td", { class: "small" }, p.about || ""),
         h("td", { class: "small" }, ...Object.entries(p.attrs || {}).map(([k, v]) => h("div", {}, h("b", {}, k + ": "), v))),
         h("td", { class: "muted small" }, p.updated ? ago(p.updated) : ""),
-        h("td", {}, h("button", { onclick: () => del(p) }, "Delete")))))
+        h("td", {}, p.key ? h("button", { title: `Tied to radio ${String(p.key).slice(0, 8)}. Release it if that radio was replaced.`,
+          onclick: async () => { if (!confirm(`Release ${p.name}'s profile from its radio? The next node using that name can then claim it.`)) return;
+            await api("POST", `/api/profiles/${encodeURIComponent(p.name)}/release`); toast("Released"); showTab("profiles"); } }, "Release key") : "",
+          " ", h("button", { onclick: () => del(p) }, "Delete")))))
       : h("div", { class: "muted", style: "margin-top:8px" }, "Nobody has saved a profile yet.")));
 };
 

@@ -21,7 +21,8 @@ from . import tools as T
 from .config import DATA, Config, atomic_write, bootstrap, dm_name, is_dm, load_prompt
 from .features import CLOSED, FeatureList, asks
 from .history import History, Msg
-from .profiles import ProfileStore, describe
+from .links import LinkStore
+from .profiles import NotOwner, ProfileStore, describe, key as profile_key, public_view, same_key
 from . import resources as R
 from .mesh import Incoming, Mesh
 from .meshdata import MeshTools, ago as ago_text
@@ -89,6 +90,13 @@ def channels_request(text: str, bot_name: str) -> bool:
     """True when the message only asks for the active channel list: "channels", "/channels", "active channels"."""
     t = re.sub(r"^@?\[?" + re.escape(bot_name.lower()) + r"\]?[\s:,]*", "", (text or "").strip().lower())
     return bool(re.fullmatch(r"(?:[/!]?channels(?: list)?|(?:list|active|show)(?: the)?(?: active)? channels)"
+                             r"(?: please)?[\s.!?]*", t))
+
+
+def profile_link_request(text: str, bot_name: str) -> bool:
+    """True when the message only asks for the profile edit link: "edit my profile", "profile link", "/profile"."""
+    t = re.sub(r"^@?\[?" + re.escape(bot_name.lower()) + r"\]?[\s:,]*", "", (text or "").strip().lower())
+    return bool(re.fullmatch(r"(?:[/!]profile|(?:my )?profile (?:link|page|edit)|edit (?:my )?profile)"
                              r"(?: please)?[\s.!?]*", t))
 
 
@@ -197,6 +205,8 @@ class Bot:
         self.brain.feature_note_hook = self.note_feature
         self.profiles = ProfileStore(DATA / "profiles.json")
         self.brain.profile_hook = self.profile_tool
+        self.links = LinkStore(DATA / "links.json")
+        self.brain.profile_link_hook = self.profile_link_tool
         self.brain.follow_hook = self.follow_feature
         self.resources = R.STORE = R.ResourceList(DATA / "resources.json")  # hamtools resources reads R.STORE
         self.notify_tasks: set[asyncio.Task] = set()       # follower DMs in flight (kept so they aren't GC'd)
@@ -271,6 +281,10 @@ class Bot:
         if more_request(inc.text, self.cfg.bot_name) is not None and (
                 ch.get("dm") or self.cfg.bot_name.lower() in inc.text.lower()):
             asyncio.create_task(self.nothing_more(name, m))  # say so plainly; the model would invent a reason
+            return
+        if ch.get("dm") and ch.get("profiles") and self.cfg.tool_flags()["_profile_links"] \
+                and profile_link_request(inc.text, self.cfg.bot_name):
+            asyncio.create_task(self.profile_link_reply(name, m))  # the link itself, no model call
             return
         if ch.get("mesh_data") and channels_request(inc.text, self.cfg.bot_name):
             asyncio.create_task(self.channels_reply(name, m))  # from CoreScope's channel activity, no model call
@@ -828,7 +842,14 @@ class Bot:
         if not ch.get("profiles") or not sender:
             return {}
         p = self.profiles.get(sender)
-        return {"_profile": p} if p else {}
+        if not p:
+            return {}
+        if not ch.get("dm"):
+            return {"_profile": public_view(p)}   # a channel name proves nothing: no private fields
+        radio = self.dm_keys.get(ch.get("name") or "")
+        if p.get("key") and radio and not same_key(p["key"], radio):
+            return {}                              # same name, another radio: not their profile
+        return {"_profile": p}
 
     async def profile_tool(self, ch: dict, args: dict) -> tuple[str, dict]:
         """The my_profile model tool: DMs only (channel names can be spoofed, and a channel reply is broadcast)."""
@@ -839,6 +860,11 @@ class Bot:
             raise T.ToolError("don't know who is asking")
         action = str(args.get("action") or "show").strip().lower()
         dry = bool(ch.get("_dry_run"))
+        radio = None if dry else self.dm_keys.get(ch.get("name") or "")
+        try:
+            self.profiles.authorize(who, radio)
+        except NotOwner as e:
+            raise T.ToolError(str(e))
         note = " (playground: not saved)" if dry else ""
         if action == "show":
             desc = describe(self.profiles.get(who))
@@ -879,11 +905,71 @@ class Bot:
             p = self.profiles.set(who, **fields) if fields else None
             if attrs:
                 p = self.profiles.set_attrs(who, attrs)
+            self.profiles.claim(who, radio)
         except ValueError as e:
             raise T.ToolError(str(e))
         log.info("profile of %s saved (%s)", who, ", ".join(sorted(fields) + sorted(f"attr {k}" for k in attrs)))
         return f"Saved for {who}: {describe(p) or 'nothing'}." + tail, \
             {"action": "set", "fields": sorted(fields), "attributes": sorted(attrs)}
+
+    async def send_profile_link(self, ch: dict, sender: str) -> str:
+        """DM `sender` a one-time link to the profile edit page. The link is sent as its own message and is kept
+        out of the history and the logs. Returns what to tell them; raises ToolError when no link can be sent."""
+        base = str(self.cfg.value("features.public_url") or "").strip().rstrip("/")
+        if not self.cfg.value("profile_links.enabled") or not base:
+            raise T.ToolError("profile links aren't set up here; tell me what to save instead")
+        if not ch.get("dm"):
+            raise T.ToolError("profile links go out by direct message: DM me 'edit my profile'")
+        if ch.get("_dry_run"):
+            return "Would send a one-time profile link (playground: nothing sent)."
+        radio = self.dm_keys.get(ch.get("name") or "")
+        if not sender or not radio:
+            raise T.ToolError("I don't know which radio to send the link to")
+        try:
+            self.profiles.authorize(sender, radio)
+        except NotOwner as e:
+            raise T.ToolError(str(e))
+        pk = profile_key(sender)
+        if self.links.issued("edit", pk, 3600) >= int(self.cfg.value("profile_links.per_hour")):
+            raise T.ToolError("you've had several profile links this hour; use the last one or try again later")
+        if ch.get("mode") != "live" or not self.cfg.enabled:
+            log.info("[%s] would send a profile edit link (DMs not live)", ch.get("name"))
+            return "Would send a one-time profile link (direct messages aren't live)."
+        minutes = float(self.cfg.value("profile_links.minutes"))
+        token = self.links.issue("edit", pk, minutes * 60, key=str(radio).lower(), name=sender)
+        text = f"Edit your profile here (works {minutes:g} min, for one save): {base}/p/{token}"
+        self.sent.append((time.time(), ch["name"], sender))
+        if not await self.mesh.send_dm(radio, text):
+            self.links.cancel("edit", pk)
+            raise T.ToolError("the link didn't get through to your radio; try again in a moment")
+        self.history.add(ch["name"], self.cfg.bot_name, "(sent a one-time profile edit link)", own=True)
+        log.info("[%s] SENT a profile edit link", ch["name"])
+        return "Sent as a separate message: a one-time link to edit the profile on a web page."
+
+    async def profile_link_tool(self, ch: dict) -> tuple[str, dict]:
+        """The profile_link model tool."""
+        who = str(ch.get("_sender") or ch.get("sender") or "").strip()
+        return await self.send_profile_link(ch, who), {"action": True}
+
+    async def profile_link_reply(self, name: str, trigger: Msg) -> None:
+        """'edit my profile' by DM, without a model call: the link is the answer; a problem is said plainly."""
+        self.cfg.reload()
+        ch = self.conversation(name)
+        if not ch:
+            return
+        try:
+            note = await self.send_profile_link(ch, trigger.sender)
+        except T.ToolError as e:
+            await self._canned_reply(name, trigger, str(e)[:1].upper() + str(e)[1:] + ".", "profile_link")
+            return
+        rec = {"time": datetime.now().astimezone().isoformat(timespec="seconds"), "channel": name,
+               "mode": ch.get("mode"), "eagerness": ch.get("eagerness"), "model": "", "fallback": False,
+               "attempts": [], "trigger": {"id": trigger.id, "sender": trigger.sender, "text": trigger.text},
+               "thread": [msg_dict(trigger)], "respond": True, "reason": "profile link (no model call)",
+               "parts_raw": [note], "parts": ["(one-time profile edit link)"], "raw": "", "latency_s": 0,
+               "usage": {}, "error": None, "searches": [], "profile_link": True,
+               "outcome": "sent" if note.startswith("Sent") else "shadow"}
+        self._log_decision(rec, trigger.id)
 
     def feature_url(self, fid: int | None = None) -> str:
         """The public feature list (Settings > Feature requests > Public page URL), optionally at one request."""

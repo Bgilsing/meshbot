@@ -1,6 +1,11 @@
-"""Public, read-only page of feature requests, on its own port (PUBLIC_PORT) so a reverse proxy can expose it
-without exposing the admin UI. It serves exactly three paths and never shows who asked, where, their words, or
-the admin's notes. Off unless PUBLIC_PORT is set.
+"""Public pages, on their own port (PUBLIC_PORT) so a reverse proxy can expose them without exposing the admin UI.
+Off unless PUBLIC_PORT is set.
+
+- The read-only feature request list (`/`, `/features.json`, `/favicon.svg`): never shows who asked, where, their
+  words, or the admin's notes.
+- The profile edit page (`/p/<token>`): reached only through a one-time link the bot sent by direct message.
+  Opening it doesn't use the link up (previewers fetch links); saving does. Unknown, used and expired links all
+  get the same answer. No JavaScript, nothing cached, a request limit per client address.
 """
 from __future__ import annotations
 
@@ -13,6 +18,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from . import profiles as P
 from .features import asks as ask_count, scrub
 from .tools import capabilities
 
@@ -139,9 +145,168 @@ async def icon(request):
     return web.FileResponse(LOGO, headers={**HEADERS, "Cache-Control": "public, max-age=86400"})
 
 
+# ---------- profile edit page ----------
+PRIVATE_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+                               "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "X-Robots-Tag": "noindex, nofollow",
+}
+NEW_ATTR_ROWS = 3
+RATE = (30, 60.0)  # requests per client address per this many seconds, on the token pages
+_hits: dict[str, list[float]] = {}
+
+FORM_CSS = """
+:root { --bg:#f6f7f9; --panel:#fff; --text:#1d2330; --muted:#6b7385; --line:#e2e5ec; --accent:#2463eb; --bad:#c53030; }
+@media (prefers-color-scheme: dark) { :root { --bg:#12151b; --panel:#1b1f27; --text:#e4e7ee; --muted:#8d95a8;
+  --line:#2b313d; --accent:#6d9bff; --bad:#ff6b6b; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif; }
+main { max-width:620px; margin:0 auto; padding:24px 16px 48px; }
+header { display:flex; align-items:center; gap:12px; margin-bottom:8px; }
+header img { width:36px; height:36px; }
+h1 { font-size:22px; margin:0; }
+h2 { font-size:15px; margin:24px 0 4px; }
+p { margin:0 0 12px; } .muted { color:var(--muted); font-size:14px; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; }
+label { display:block; font-weight:600; margin:14px 0 4px; }
+label small { font-weight:400; color:var(--muted); }
+input[type=text], select { width:100%; padding:8px 10px; font:inherit; color:inherit; background:var(--bg);
+  border:1px solid var(--line); border-radius:8px; }
+.attr { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:8px; margin-top:6px; }
+.attr span { align-self:center; overflow-wrap:anywhere; }
+button { margin-top:20px; padding:10px 18px; font:inherit; font-weight:600; color:#fff; background:var(--accent);
+  border:0; border-radius:8px; cursor:pointer; }
+.err { color:var(--bad); font-weight:600; }
+"""
+
+
+def _page(bot, title: str, body: str, status: int = 200) -> web.Response:
+    name = html.escape(str(bot.cfg.bot_name))
+    text = (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">'
+            f'<title>{html.escape(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml">'
+            f'<style>{FORM_CSS}</style></head><body><main>'
+            f'<header><img src="/favicon.svg" alt=""><h1>{html.escape(title)}</h1></header>{body}'
+            f'<p class="muted" style="margin-top:24px">{name} on the mesh</p></main></body></html>')
+    return web.Response(text=text, status=status, content_type="text/html", headers=PRIVATE_HEADERS)
+
+
+def _gone(bot) -> web.Response:
+    """One answer for unknown, used and expired links, so a guess learns nothing."""
+    return _page(bot, "This link has expired",
+                 '<div class="card"><p>This link has been used or has run out.</p>'
+                 f'<p>Send <b>edit my profile</b> to {html.escape(str(bot.cfg.bot_name))} by direct message '
+                 'for a new one.</p></div>', status=404)
+
+
+def _limited(request) -> bool:
+    """True when this client address has made too many requests to the token pages."""
+    fwd = request.headers.get("X-Forwarded-For", "")
+    who = (fwd.split(",")[0].strip() if fwd else "") or str(request.remote or "?")
+    now = time.time()
+    hits = _hits[who] = [t for t in _hits.get(who, []) if now - t < RATE[1]]
+    if len(_hits) > 5000:  # forget idle clients
+        for k in [k for k, v in _hits.items() if not v or now - v[-1] > RATE[1]]:
+            del _hits[k]
+    if len(hits) >= RATE[0]:
+        return True
+    hits.append(now)
+    return False
+
+
+def _edit_form(bot, rec: dict, prof: dict, error: str = "", vals: dict | None = None) -> web.Response:
+    e = html.escape
+    v = vals or {"location": prof.get("location", ""), "units": prof.get("units", ""), "about": prof.get("about", "")}
+    units = "".join(f'<option value="{u}"{" selected" if v.get("units") == u else ""}>{label}</option>'
+                    for u, label in (("", "no preference"), ("imperial", "imperial (F, miles)"),
+                                     ("metric", "metric (C, km)")))
+    attrs = prof.get("attrs") or {}
+    rows = "".join(f'<div class="attr"><span>{e(k)}</span>'
+                   f'<input type="text" name="attr:{e(k)}" value="{e(str(val))}" maxlength="{P.ATTR_VALUE}"></div>'
+                   for k, val in attrs.items())
+    new = "".join(f'<div class="attr"><input type="text" name="newk{i}" placeholder="name, e.g. bands" '
+                  f'maxlength="{P.ATTR_KEY}"><input type="text" name="newv{i}" placeholder="what to remember" '
+                  f'maxlength="{P.ATTR_VALUE}"></div>' for i in range(NEW_ATTR_ROWS))
+    mins = max(1, round((rec["exp"] - time.time()) / 60))
+    body = f"""<p class="muted">Profile of <b>{e(str(rec.get("name") or rec["profile"]))}</b>. This page works for
+about {mins} more minute{"" if mins == 1 else "s"} and for one save.</p>
+{f'<p class="err">{e(error)}</p>' if error else ""}
+<form method="post" class="card" autocomplete="off">
+<label>Location <small>city, "City, ST" or ZIP code: your default for weather and local questions</small></label>
+<input type="text" name="location" value="{e(str(v.get("location") or ""))}" maxlength="{P.LIMITS["location"]}">
+<label>Units</label><select name="units">{units}</select>
+<label>About you <small>one short line</small></label>
+<input type="text" name="about" value="{e(str(v.get("about") or ""))}" maxlength="{P.LIMITS["about"]}">
+<h2>Other things to remember</h2>
+<p class="muted">Named notes of your own, like a home repeater or how you like answers. Empty a value to forget
+it. Up to {P.MAX_ATTRS}.</p>
+{rows}{new}
+<button type="submit">Save profile</button>
+</form>"""
+    return _page(bot, "Edit your profile", body, status=400 if error else 200)
+
+
+async def edit_get(request):
+    bot = request.app[BOT]
+    if _limited(request):
+        return _page(bot, "Too many requests", '<div class="card"><p>Wait a minute and try again.</p></div>', 429)
+    rec = bot.links.peek("edit", request.match_info["token"])
+    if not rec:
+        return _gone(bot)
+    return _edit_form(bot, rec, bot.profiles.get(rec.get("name") or rec["profile"]) or {})
+
+
+async def edit_post(request):
+    bot = request.app[BOT]
+    if _limited(request):
+        return _page(bot, "Too many requests", '<div class="card"><p>Wait a minute and try again.</p></div>', 429)
+    token = request.match_info["token"]
+    rec = bot.links.peek("edit", token)
+    if not rec:
+        return _gone(bot)
+    name = str(rec.get("name") or rec["profile"])
+    form = await request.post()
+    vals = {k: str(form.get(k) or "") for k in ("location", "units", "about")}
+    attrs = {k[5:]: str(val) for k, val in form.items() if k.startswith("attr:")}
+    for i in range(NEW_ATTR_ROWS):
+        k = str(form.get(f"newk{i}") or "").strip()
+        if k:
+            attrs[k] = str(form.get(f"newv{i}") or "")
+    prof = bot.profiles.get(name) or {}
+    try:
+        bot.profiles.authorize(name, rec.get("key"))
+        if P.clean(vals["units"]).lower() not in ("",) + P.UNITS:
+            raise ValueError("units must be imperial or metric")
+        for raw in attrs:
+            if not P.attr_key(raw):
+                raise ValueError(f"attribute name {raw[:30]!r} needs letters or digits")
+        kept = {**(prof.get("attrs") or {}), **{P.attr_key(k): P.clean(val, P.ATTR_VALUE) for k, val in attrs.items()}}
+        if sum(1 for val in kept.values() if val) > P.MAX_ATTRS:
+            raise ValueError(f"a profile holds at most {P.MAX_ATTRS} of these; empty one to make room")
+        if not bot.links.consume("edit", token):   # everything checked: use the link up, then save
+            return _gone(bot)
+        bot.profiles.set(name, **vals)
+        if attrs:
+            bot.profiles.set_attrs(name, attrs)
+        bot.profiles.claim(name, rec.get("key"))
+    except ValueError as err:
+        return _edit_form(bot, rec, prof, error=str(err)[:1].upper() + str(err)[1:] + ".", vals=vals)
+    log.info("profile of %s saved from the web page", name)
+    saved = P.describe(P.public_view(bot.profiles.get(name))) or "nothing saved"
+    return _page(bot, "Profile saved",
+                 f'<div class="card"><p><b>Saved.</b> {html.escape(saved)}.</p>'
+                 '<p class="muted">This link is now used up. Send <b>edit my profile</b> by direct message for '
+                 'another, or just tell the bot what to change.</p></div>')
+
+
 def make_public_app(bot) -> web.Application:
-    app = web.Application(client_max_size=1024)
+    app = web.Application(client_max_size=16 * 1024)
     app[BOT] = bot
+    app.router.add_get("/p/{token}", edit_get)
+    app.router.add_post("/p/{token}", edit_post)
     app.router.add_get("/", page)
     app.router.add_get("/features.json", data)
     app.router.add_get("/favicon.svg", icon)

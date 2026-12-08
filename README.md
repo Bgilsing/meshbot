@@ -331,6 +331,19 @@ sends its normal answer as the next message. The answer is written separately an
   used in answers; one named "alerts" doesn't make the bot send alerts.
 - People forget theirs by DMing "clear my profile". The **Profiles** tab lists every profile with a Delete button.
   The Playground never saves one.
+- **A profile belongs to one radio.** The first DM that saves a profile ties it to that node's public key. A
+  different node using the same name can't read, change or clear it, and isn't shown it. If someone replaces their
+  radio, use Profiles > **Release key** and their next DM claims it again.
+- **Editing on a web page:** typing a profile over the radio is slow, so people can DM `edit my profile` (also
+  `/profile` or `profile link`) and the bot sends a private link to a small form with the same fields. Needs the
+  public page running (`PUBLIC_PORT`) and Settings > Feature requests > "Public page URL" set; switch and limits are
+  under Settings > Profile edit links.
+  - The link works for 30 minutes and for one save, and asking again cancels the previous one (3 an hour each).
+  - Opening the page doesn't use the link up, since link previewers open links; saving does.
+  - Only a hash of the link is stored (`data/links.json`), and the link is kept out of the logs and the
+    conversation history. A wrong, used or expired link all get the same "expired" page.
+  - The page has no scripts, is never cached, and each client address is limited to 30 requests a minute.
+  - If you publish the public port through a reverse proxy, forward `/p/` as well as `/`.
 
 ### Failover
 Blank model fields use Settings > Model, and `none` turns a channel's fallback off. The primary gets

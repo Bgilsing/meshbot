@@ -200,7 +200,9 @@ class Config:
         """Settings-wide switches that turn model tools on or off everywhere (merged into a channel dict)."""
         return {"_follow_features": bool(self.value("features.notify_followers")),
                 "_region_requests": bool(self.value("region_collector.enabled"))
-                and bool(self.value("region_collector.user_requests"))}
+                and bool(self.value("region_collector.user_requests")),
+                "_profile_links": bool(self.value("profile_links.enabled"))
+                and bool(str(self.value("features.public_url") or "").strip())}
 
     def dm_profile(self, sender: str) -> dict:
         """A channel-shaped settings dict for a direct-message conversation ("@<sender>")."""

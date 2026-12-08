@@ -619,6 +619,14 @@ async def profiles(request):
     return J(request.app[BOT].profiles.all())
 
 
+@routes.post("/api/profiles/{name}/release")
+async def profile_release(request):
+    """Untie a profile from its radio key (for a replaced radio); the next DM from that name claims it."""
+    if not request.app[BOT].profiles.release(request.match_info["name"]):
+        return J({"error": "that profile isn't tied to a radio"}, 404)
+    return J({"ok": True})
+
+
 @routes.delete("/api/profiles/{name}")
 async def profile_delete(request):
     if not request.app[BOT].profiles.clear(request.match_info["name"]):

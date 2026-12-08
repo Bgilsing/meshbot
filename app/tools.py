@@ -424,6 +424,11 @@ DEFS["my_profile"] = {
                            "value": {"type": "string", "description": "What to remember, or 'none' to forget it"}},
                            "required": ["name", "value"], "additionalProperties": False}}},
         "required": ["action", "location", "units", "about", "attributes"]}}
+DEFS["profile_link"] = {
+    "description": "Send the asker a private one-time link to a web page where they can edit their saved profile "
+                   "(easier than typing it over the radio). The link goes out as its own message. Only when they "
+                   "ask for a link or a page to edit their profile.",
+    "parameters": {"type": "object", "properties": {}, "required": []}}
 DEFS["follow_feature"] = {
     "description": "Sign the asker up for (or off) a direct message when a feature request's status changes "
                    "(planned, done...). Only when they ask to follow / watch / get updates on, or unfollow, a request.",
@@ -463,6 +468,8 @@ def enabled_tools(channel: dict) -> list[str]:
         names += ["request_feature", "add_feature_note"]
     if channel.get("profiles"):
         names.append("my_profile")
+    if channel.get("profiles") and channel.get("dm") and channel.get("_profile_links"):
+        names.append("profile_link")
     if channel.get("mesh_data") and channel.get("_region_requests"):
         names.append("scan_repeater")
     if channel.get("feature_requests") and channel.get("_follow_features"):  # set by Brain.decide from settings
@@ -484,6 +491,7 @@ HELP = {
     "add_feature_note": "Add detail to a feature request: 'add to #3: ...'",
     "follow_feature": "Follow a feature request for DM updates: 'follow #3' / 'unfollow #3'",
     "scan_repeater": "Scan a repeater's regions for the map: 'scan regions on <repeater>'",
+    "profile_link": "Edit your profile on a web page (by DM): 'edit my profile'",
     "my_profile": "Remember your location and units (by DM): 'remember my zip 62701'",
 }
 

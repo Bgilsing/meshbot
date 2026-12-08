@@ -27,6 +27,24 @@ def attr_key(s) -> str:
     return re.sub(r"\s+", " ", s).strip()[:ATTR_KEY].strip()
 
 
+class NotOwner(ValueError):
+    """A profile action from a radio key other than the one the profile belongs to."""
+
+
+PRIVATE = ("email", "key")   # never shown to anyone but the owner (and the admin, masked)
+
+
+def same_key(a: str, b: str) -> bool:
+    """Two public keys (or prefixes of one) that agree as far as the shorter goes."""
+    a, b = str(a or "").lower(), str(b or "").lower()
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
+
+
+def public_view(p: dict | None) -> dict:
+    """A profile without what only its owner may see."""
+    return {k: v for k, v in (p or {}).items() if k not in PRIVATE}
+
+
 def key(name: str) -> str:
     return clean(name).lower()
 
@@ -82,6 +100,36 @@ class ProfileStore:
             items[k] = p
             self._save(items)
             return p
+
+    def authorize(self, name: str, radio_key: str | None) -> None:
+        """Raise NotOwner when `name`'s profile belongs to a different radio key. A profile without a key yet,
+        or a caller without one (admin, playground), passes."""
+        p = self.get(name)
+        if p and p.get("key") and radio_key and not same_key(p["key"], radio_key):
+            raise NotOwner(f"the profile saved for {clean(name, 40)} belongs to another node with that name; "
+                           "ask the bot's operator if that node was yours")
+
+    def claim(self, name: str, radio_key: str | None) -> None:
+        """Tie `name`'s profile to `radio_key` if it isn't tied to one yet (trust on first use)."""
+        if not radio_key:
+            return
+        with self._lock:
+            items = self.load()
+            p = items.get(key(name))
+            if p is not None and not p.get("key"):
+                p["key"] = str(radio_key).lower()
+                self._save(items)
+
+    def release(self, name: str) -> bool:
+        """Admin: untie the profile from its radio key (the next DM from that name claims it)."""
+        with self._lock:
+            items = self.load()
+            p = items.get(key(name))
+            if not p or not p.get("key"):
+                return False
+            p.pop("key")
+            self._save(items)
+            return True
 
     def set_attrs(self, name: str, attrs: dict) -> dict:
         """Add or change named attributes; an empty value removes one. Raises ValueError on a bad name or when
