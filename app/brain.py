@@ -11,7 +11,7 @@ from datetime import datetime
 
 import httpx
 
-from .compress import part_budget
+from .compress import clean, cut_bytes, part_budget
 from .tools import enabled_tools
 from .history import Msg
 from . import tools as T
@@ -697,6 +697,21 @@ class Brain:
             log.warning("%s decision failed (%s): %s", model, d.error_kind, d.error)
         d.latency_s = round(time.monotonic() - t0, 2)
         return d
+
+    async def persona_line(self, how: str, sender: str, text: str, channel: dict) -> str:
+        """One short in-character line to send to `sender` ahead of the real answer (Node personas). "" on failure."""
+        per = part_budget(int(channel["packet_text_bytes"]), self.cfg.bot_name, 1, not channel.get("dm"))
+        system = (f"You are {self.cfg.bot_name}, a bot on a tiny-bandwidth mesh radio network. Someone just sent a "
+                  "message. Before the real answer goes out (it is written separately, so do not answer the "
+                  f"message yourself), write ONE short opening line to them, following this rule: {how}\n"
+                  "If the rule says what to call them, use exactly that name and no other. React to what they "
+                  "said, in character, without being cruel. Plain ASCII, no markdown, no "
+                  f"quotation marks around the line, at most {min(per, 100)} characters. "
+                  'Return ONLY JSON: {"respond": true, "reason": "persona", "parts": ["the line"], "more": []}.')
+        d = await self._decide_raw(system, f"Their message:\n\n{text}", channel, use_tools=False)
+        if d.error or not d.parts:
+            return ""
+        return cut_bytes(clean(" ".join(d.parts), self.cfg.bot_name), per).strip()
 
     async def shorten(self, parts: list[str], channel: dict) -> list[str] | None:
         """Ask the model to compress an over-long answer to fit. Returns new parts or None."""

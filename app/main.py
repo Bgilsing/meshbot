@@ -168,6 +168,7 @@ class Bot:
         self._ra_lock = asyncio.Lock()
         self.engagement = E.Engagement(DATA / "engagement.json")
         self.last_activity = 0.0                           # last live message heard or sent (region collector)
+        self.persona_last: dict[str, float] = {}           # node name (lower) -> time of its last persona line
         self.regions = RegionCollector(cfg, self.mesh, self.meshtools, DATA, bot_busy=self.busy_since)
         self.regions.on_request_done = self.region_request_done
         self.brain.region_hook = self.region_request
@@ -261,6 +262,12 @@ class Bot:
                 return
             trigger = msgs[-1]
             ch = {**ch, **self.profile_ctx(ch, trigger.sender)}
+            how = self.cfg.persona_for(trigger.sender)
+            persona, before_answer = None, ""
+            if how and self.cfg.value("node_personas.when") == "every message":
+                persona = await self.persona_line(name, ch, gen, trigger, how)
+            elif how:
+                before_answer = how
             others = "" if ch.get("dm") else addressed_elsewhere(trigger.text, self.cfg.bot_name)
             if others:  # "@[Someone] ..." is for them, not us: no model call
                 d = Decision(respond=False, reason=f"addressed to @{others}, not me (no model call)")
@@ -277,8 +284,10 @@ class Bot:
                    "raw": d.raw[:4000],
                    "latency_s": d.latency_s, "usage": d.usage, "error": d.error, "searches": d.searches,
                    "web_search": bool(ch.get("web_search"))}
+            if persona:
+                rec["persona"] = persona
             try:
-                rec.update(await self._act(name, ch, gen, trigger, d))
+                rec.update(await self._act(name, ch, gen, trigger, d, before_answer))
             finally:
                 self._log_decision(rec, trigger.id)
 
@@ -375,7 +384,33 @@ class Bot:
         if out.get("tip"):  # the first-contact hint is the 'help' tip's job done
             self.engagement.shown(sender, "help" if out["tip"] == "first_contact" else out["tip"])
 
-    async def _act(self, name: str, ch: dict, gen: int, trigger: Msg, d: Decision) -> dict:
+    async def persona_line(self, name: str, ch: dict, gen: int, trigger: Msg, how: str) -> dict | None:
+        """Node personas: send one in-character line to the trigger's sender ahead of the real answer. Follows the
+        conversation's mode, the transmit switch and its rate limits, but doesn't use up the reply caps itself.
+        Returns {"text", "outcome"}, or None when nothing was written (cooldown, model failure)."""
+        who, now = trigger.sender.lower(), time.time()
+        cool = float(self.cfg.value("node_personas.cooldown_s"))
+        if cool and now - self.persona_last.get(who, 0) < cool:
+            return None
+        text = await self.brain.persona_line(how, trigger.sender, trigger.text, ch)
+        if not text:
+            log.info("[%s] no persona line for %s (model gave none)", name, trigger.sender)
+            return None
+        if ch.get("mode") not in POST_MODES or not self.cfg.enabled:
+            why = "SHADOW" if ch.get("mode") not in POST_MODES else "DISABLED"
+            log.info("[%s] %s would send persona line: %s", name, why, text)
+            return {"text": text, "outcome": why.lower()}
+        blocked = self._guard(name, ch, trigger.sender)
+        if blocked or gen != self.gen[name]:
+            log.info("[%s] persona line not sent (%s): %s", name, blocked or "newer message", text)
+            return {"text": text, "outcome": "blocked:" + blocked if blocked else "superseded"}
+        self.persona_last[who] = now
+        sent = await self._transmit(name, ch, [text])
+        if sent:
+            await asyncio.sleep(float(self.cfg.value("node_personas.gap_s")))
+        return {"text": text, "outcome": "sent" if sent else "send_failed"}
+
+    async def _act(self, name: str, ch: dict, gen: int, trigger: Msg, d: Decision, persona_how: str = "") -> dict:
         if d.error:
             log.warning("[%s] no decision (%s)", name, d.error)
             return {"outcome": "error"}
@@ -393,6 +428,10 @@ class Bot:
             out["tip"] = tip
         out.pop("_last", None)
         self._hold_pages(name, out)
+        if persona_how:  # Node personas, "when answering": the line goes out just ahead of the answer
+            persona = await self.persona_line(name, ch, gen, trigger, persona_how)
+            if persona:
+                out["persona"] = persona
         out = await self._deliver(name, ch, trigger, out, d.reason)
         self._engaged(ch, trigger.sender, out)
         return out

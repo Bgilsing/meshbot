@@ -17,7 +17,7 @@ import yaml
 from ruamel.yaml import YAML
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
-from .schema import CHANNEL_FIELDS, CHANNEL_KEYS, SECTIONS, channel_field, coerce, field_index, hhmm
+from .schema import CHANNEL_FIELDS, CHANNEL_KEYS, SECTIONS, channel_field, coerce, field_index, hhmm, persona_rules
 
 log = logging.getLogger("meshbot.config")
 
@@ -212,6 +212,17 @@ class Config:
                      "home_assistant": "off", "overrides": []})
         return prof
 
+    def persona_for(self, sender: str) -> str:
+        """How to open a reply to this node (Settings > Node personas), or "" when no rule matches."""
+        if not self.value("node_personas.enabled"):
+            return ""
+        try:
+            rules = persona_rules(self.value("node_personas.rules"))
+        except ValueError:
+            return ""
+        s = str(sender or "").lower()
+        return next((how for match, how in rules if match in s), "")
+
     def ignored(self, sender: str) -> bool:
         return sender.lower() in {str(n).lower() for n in self.value("ignore_senders") or []}
 
@@ -365,6 +376,9 @@ def validate(data: dict) -> None:
                ("mon", "tue", "wed", "thu", "fri", "sat", "sun")]
         if bad:
             raise ValueError(f"Region collector: unknown day {bad[0]!r}")
+    np_ = data.get("node_personas") or {}
+    if isinstance(np_, dict):
+        persona_rules(np_.get("rules"))
     ra = data.get("repeater_alerts") or {}
     ra_chan = str(ra.get("channel") or "").strip() if isinstance(ra, dict) else ""
     if isinstance(ra, dict) and ra.get("enabled") and ra_chan and ra_chan.lower() not in names:

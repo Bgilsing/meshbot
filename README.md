@@ -242,6 +242,19 @@ None of these add a packet to a reply, and only the opt-in channel tip is unsoli
   result by DM. A repeater answered within the last hour gets its stored answer straight away. Capped per sender per
   day and in total; requests the mesh never gets quiet enough for are dropped after `request_expire_h`.
 
+### Node personas
+
+Greet chosen nodes in character (Settings > Node personas). Each rule is `part of a node name | how to open`, e.g.
+`Dave | Address them as Dave, in the dry style of a ship's computer`. When a node whose name contains the rule's text
+(anywhere, ignoring case) sends a message, the bot writes one short line that way, sends it, pauses `gap_s`, then
+sends its normal answer as the next message. The answer is written separately and never sees the persona line.
+
+- `when`: `every message` sends the line for each message from a matching node, even when the bot then stays quiet;
+  `when answering` only ahead of an answer it was going to send anyway.
+- The line follows the conversation's mode (logged, not sent, in shadow; nothing on an announce channel unless the bot
+  is called), the transmit switch and the rate limits, but doesn't use up the reply caps. `cooldown_s` spaces lines
+  to the same node. If the model writes nothing, the answer goes out alone.
+
 ### Feature requests
 - When someone asks for something the bot can't do but that could plausibly be built (a new data source, command
   or integration), the model calls `request_feature` with a short title and details, and tells them it was logged

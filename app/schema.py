@@ -328,6 +328,26 @@ SECTIONS = [
           "People can say 'follow #N' to get a direct message when you change that request's status. DMs only go "
           "out while Direct messages are live; otherwise they're logged."),
     ]},
+    {"id": "node_personas", "title": "Node personas", "prefix": "node_personas",
+     "help": "Greet chosen nodes in character: when a node whose name contains a rule's text sends a message, the bot "
+             "first sends one short line written the way the rule says, then its normal answer as the next message. "
+             "Follows the conversation's mode (nothing is sent in shadow or off, or on an announce channel unless "
+             "the bot is called) and its rate limits.",
+     "fields": [
+        F("enabled", "bool", "Enabled", False, ""),
+        F("rules", "list", "Rules", [],
+          "One per line: part of a node name | how to open. Example: Dave | Address them as Dave, in the dry, "
+          "ominous style of a ship's computer. The name part matches anywhere in the node name, ignoring case; "
+          "the first matching rule wins."),
+        F("when", "choice", "Send the line", "every message",
+          "every message = for each message from a matching node, whether or not the bot then answers. "
+          "when answering = only ahead of an answer the bot was going to send anyway.",
+          choices=["every message", "when answering"]),
+        F("cooldown_s", "float", "Cooldown per node (s)", 0,
+          "Shortest time between persona lines to the same node. 0 = every time.", 0, 86400),
+        F("gap_s", "float", "Pause before the answer (s)", 4,
+          "Wait between the persona line and the normal answer.", 0, 60),
+    ]},
     {"id": "tips", "title": "Tips & discoverability", "prefix": "tips", "fields": [
         F("enabled", "bool", "Tips", True,
           "Add one short tip to the end of a reply now and then (only in spare bytes of the last packet, never "
@@ -387,6 +407,21 @@ def field_index() -> dict[str, F]:
 
 def channel_field(key: str) -> F | None:
     return next((f for f in CHANNEL_FIELDS if f.key == key), None)
+
+
+def persona_rules(lines) -> list[tuple[str, str]]:
+    """Node persona rules, 'name part | how to open' per line -> [(name part lowercased, instruction)].
+    Raises ValueError for a line without both halves."""
+    out = []
+    for line in lines or []:
+        line = str(line).strip()
+        if not line:
+            continue
+        match, sep, how = line.partition("|")
+        if not sep or not match.strip() or not how.strip():
+            raise ValueError(f"Node personas: each rule is 'name part | how to open' (got {line!r})")
+        out.append((match.strip().lower(), how.strip()))
+    return out
 
 
 def hhmm(value: Any, label: str = "time") -> str:
