@@ -360,6 +360,29 @@ SECTIONS = [
           5, 1440),
         F("per_hour", "int", "Links per person per hour", 3, "", 1, 60),
     ]},
+    {"id": "email", "title": "Email", "prefix": "email",
+     "help": "Lets people add an email address to their profile and have mesh messages delivered to it: someone "
+             "DMs 'email <name>: <message>' and it goes to that person's address, which the sender never sees. An "
+             "address is only used after its owner confirms it (a code and a link are emailed to it), and every "
+             "email has a stop link. Needs an SMTP server, the SMTP password under Secrets, and the public page URL "
+             "(Settings > Feature requests) for the confirm and stop links. Use 'Send a test email' on the "
+             "dashboard before switching it on.",
+     "fields": [
+        F("enabled", "bool", "Enabled", False, "Off = no email is sent and nobody can add an address."),
+        F("smtp_host", "str", "SMTP server", "", "Host name of the mail server."),
+        F("smtp_port", "int", "SMTP port", 587, "587 (STARTTLS) or 465 (TLS). Mail is never sent unencrypted.",
+          1, 65535),
+        F("smtp_user", "str", "SMTP username", "", "Usually the full mailbox address. Blank = no login."),
+        F("from_address", "str", "From address", "", "The address mail is sent from. Most servers only allow the "
+          "mailbox's own address."),
+        F("from_name", "str", "From name", "", "Shown beside the address. Blank = the bot's name."),
+        F("per_sender_per_day", "int", "Emails per sender per day", 5, "", 1, 1000),
+        F("per_recipient_per_day", "int", "Emails per recipient per day", 10, "", 1, 1000),
+        F("max_per_day", "int", "Emails per day in total", 50, "Everything the bot sends, confirmations included.",
+          1, 10000),
+        F("max_chars", "int", "Longest message (characters)", 500, "", 50, 2000),
+        F("confirm_hours", "float", "Confirmation works for (h)", 24, "", 1, 168),
+    ]},
     {"id": "node_personas", "title": "Node personas", "prefix": "node_personas",
      "help": "Greet chosen nodes in character: when a node whose name contains a rule's text sends a message, the bot "
              "first sends one short line written the way the rule says, then its normal answer as the next message. "

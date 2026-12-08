@@ -345,6 +345,41 @@ sends its normal answer as the next message. The answer is written separately an
   - The page has no scripts, is never cached, and each client address is limited to 30 requests a minute.
   - If you publish the public port through a reverse proxy, forward `/p/` as well as `/`.
 
+### Email
+People can add their own email address to their profile, and other mesh users can then have a message emailed to
+them. Off by default (Settings > Email).
+
+- **Sending one:** by DM, `email Bob: running late, back at 5`. That form skips the model, so the words go out
+  exactly as typed. Asking in plain language works too (the `email_user` tool). The bot answers "Emailed Bob." once
+  the mail server has accepted it, or says why not.
+- **Who can be emailed:** only mesh users who registered an address and confirmed it. The name is matched exactly,
+  or by a part of it when that fits only one person. An address typed into a message is never used as a recipient,
+  and the sender never sees the recipient's address.
+- **Registering an address** (either way, both do the same thing):
+  - by DM: "set my email to me@example.org", then "confirm 482913" with the code from the confirmation email;
+  - on the profile web page (`edit my profile`), then the link in the confirmation email.
+- **Nothing is sent to an address until its owner confirms it.** The confirmation email has a 6-digit code and a
+  link, good for 24 hours. The link opens a page with a Confirm button; only pressing it confirms, so a mail
+  scanner opening the link does nothing. Five wrong codes cancel it. Three confirmation emails per profile per day.
+- **Stopping:** every email ends with a stop link (also offered as the mail client's Unsubscribe button). The owner
+  can also say "turn my email off", "turn my email on" or "remove my email", or use the web page.
+- **What an email looks like:** plain text. The subject is "Mesh message from <sender>"; the body is the message,
+  then the sender's node name, the start of its key, the time, a note that replies aren't delivered, and the stop
+  link. It is one-way: nothing from email comes back to the mesh.
+- **Limits** (Settings > Email): 5 a day per sender, 10 a day per recipient, 50 a day in total, 500 characters per
+  message. Direct messages only. While DMs are in shadow mode the bot says what it would send and sends nothing.
+- **Privacy:** an address is shown only to its owner, in their own DMs and on their own edit page. It is never put
+  on a channel or shown to another user, and the Profiles tab shows it masked (`b***@example.org`). The audit log
+  `data/email_log.jsonl` records who sent, to which profile, and the result; never an address or the message.
+  Codes and links are stored hashed.
+- **Setup:** a mail server that accepts SMTP with STARTTLS (587) or TLS (465); mail is never sent unencrypted.
+  1. Settings > Email: SMTP server, port, username and From address. Most servers only let a mailbox send as itself.
+  2. Settings > Secrets: the SMTP password (an app password limited to SMTP is best).
+  3. Settings > Feature requests > Public page URL, and forward `/p/`, `/v/` and `/u/` through your reverse proxy
+     along with `/`.
+  4. Dashboard > Email > "Send a test email" to a mailbox elsewhere; check it arrives outside spam and that SPF and
+     DKIM pass for your From domain. Then switch Email on.
+
 ### Failover
 Blank model fields use Settings > Model, and `none` turns a channel's fallback off. The primary gets
 `primary_timeout_s`. If it fails with a service error, it's skipped for `failover_hold_s`, so an outage doesn't add

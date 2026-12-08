@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import re
+import secrets
 import time
 from collections import defaultdict, deque
 from datetime import datetime
@@ -22,7 +23,9 @@ from .config import DATA, Config, atomic_write, bootstrap, dm_name, is_dm, load_
 from .features import CLOSED, FeatureList, asks
 from .history import History, Msg
 from .links import LinkStore
-from .profiles import NotOwner, ProfileStore, describe, key as profile_key, public_view, same_key
+from .mailer import MailError, Mailer
+from .profiles import (NotOwner, ProfileStore, describe, email_ready, email_state, key as profile_key, mask_email,
+                       public_view, same_key, valid_email)
 from . import resources as R
 from .mesh import Incoming, Mesh
 from .meshdata import MeshTools, ago as ago_text
@@ -98,6 +101,25 @@ def profile_link_request(text: str, bot_name: str) -> bool:
     t = re.sub(r"^@?\[?" + re.escape(bot_name.lower()) + r"\]?[\s:,]*", "", (text or "").strip().lower())
     return bool(re.fullmatch(r"(?:[/!]profile|(?:my )?profile (?:link|page|edit)|edit (?:my )?profile)"
                              r"(?: please)?[\s.!?]*", t))
+
+
+def clean_name(s) -> str:
+    return " ".join(str(s or "").split())[:40]
+
+
+def email_request(text: str, bot_name: str) -> tuple[str, str] | None:
+    """(recipient, message) for "email Bob: running late" (also "mail", "e-mail", "email to Bob: ..."); else None."""
+    t = re.sub(r"^@?\[?" + re.escape(bot_name) + r"\]?[\s:,]*", "", (text or "").strip(), flags=re.I)
+    m = re.fullmatch(r"(?:e-?mail|mail)\s+(?:to\s+)?([^:\n]{1,40}?)\s*:\s*(\S.*)", t, flags=re.I | re.S)
+    return (m.group(1).strip(), m.group(2).strip()) if m else None
+
+
+def email_code_request(text: str, bot_name: str) -> str | None:
+    """The code in "confirm 482913" (also "code 482913", "confirm code: 482 913"); None for anything else."""
+    t = re.sub(r"^@?\[?" + re.escape(bot_name.lower()) + r"\]?[\s:,]*", "", (text or "").strip().lower())
+    m = re.fullmatch(r"(?:confirm|code|verify)(?: (?:email|code|my email))?[\s:]*(\d[\d \-]{4,8}\d)[\s.!]*", t)
+    code = re.sub(r"\D", "", m.group(1)) if m else ""
+    return code if len(code) == 6 else None
 
 
 def ping_request(text: str, bot_name: str) -> bool:
@@ -207,6 +229,8 @@ class Bot:
         self.brain.profile_hook = self.profile_tool
         self.links = LinkStore(DATA / "links.json")
         self.brain.profile_link_hook = self.profile_link_tool
+        self.mailer = Mailer(self.cfg, DATA)
+        self.brain.email_hook = self.email_tool
         self.brain.follow_hook = self.follow_feature
         self.resources = R.STORE = R.ResourceList(DATA / "resources.json")  # hamtools resources reads R.STORE
         self.notify_tasks: set[asyncio.Task] = set()       # follower DMs in flight (kept so they aren't GC'd)
@@ -285,6 +309,14 @@ class Bot:
         if ch.get("dm") and ch.get("profiles") and self.cfg.tool_flags()["_profile_links"] \
                 and profile_link_request(inc.text, self.cfg.bot_name):
             asyncio.create_task(self.profile_link_reply(name, m))  # the link itself, no model call
+            return
+        if ch.get("dm") and ch.get("profiles") and self.cfg.tool_flags()["_email"] \
+                and email_code_request(inc.text, self.cfg.bot_name):
+            asyncio.create_task(self.email_code_reply(name, m, email_code_request(inc.text, self.cfg.bot_name)))
+            return
+        if ch.get("dm") and ch.get("profiles") and self.cfg.tool_flags()["_email"] \
+                and email_request(inc.text, self.cfg.bot_name):
+            asyncio.create_task(self.email_relay_reply(name, m, *email_request(inc.text, self.cfg.bot_name)))
             return
         if ch.get("mesh_data") and channels_request(inc.text, self.cfg.bot_name):
             asyncio.create_task(self.channels_reply(name, m))  # from CoreScope's channel activity, no model call
@@ -883,6 +915,13 @@ class Bot:
             v = str(args.get(k) or "").strip()
             if v:
                 fields[k] = "" if v.lower() in ("none", "clear", "-") else v
+        mail = {k: str(args.get(k) or "").strip() for k in ("email", "email_enabled", "email_code")}
+        if any(mail.values()):
+            if any(fields.values()) or args.get("attributes"):
+                raise T.ToolError("change the email on its own, then the rest of the profile")
+            if dry:
+                return f"Would update {who}'s email settings{note}.", {"action": "set", "dry_run": True}
+            return await self.email_change(who, radio, **mail), {"action": "set", "fields": ["email"]}
         attrs = {}
         for a in args.get("attributes") or []:
             if isinstance(a, dict) and str(a.get("name") or "").strip():
@@ -911,6 +950,193 @@ class Bot:
         log.info("profile of %s saved (%s)", who, ", ".join(sorted(fields) + sorted(f"attr {k}" for k in attrs)))
         return f"Saved for {who}: {describe(p) or 'nothing'}." + tail, \
             {"action": "set", "fields": sorted(fields), "attributes": sorted(attrs)}
+
+    # ---------- a person's own email address ----------
+    def public_base(self) -> str:
+        return str(self.cfg.value("features.public_url") or "").strip().rstrip("/")
+
+    def email_footer(self, prof: dict) -> tuple[str, dict]:
+        """(the lines ending every email, the unsubscribe headers) for mail to this profile's address."""
+        stop = f"{self.public_base()}/u/{prof['email']['stop']}"
+        return (f"\n-- \nSent by {self.cfg.bot_name}, a bot on a MeshCore radio mesh. Replies to this email are "
+                f"not delivered.\nStop these emails: {stop}\n"), \
+            {"List-Unsubscribe": f"<{stop}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+
+    async def email_start(self, name: str, address: str, radio: str | None, via: str) -> str:
+        """Save `address` on `name`'s profile, unconfirmed, and email it a code and a link. Raises ToolError."""
+        if not self.mailer.ready():
+            raise T.ToolError("email isn't set up here")
+        addr = valid_email(address)
+        if not addr:
+            raise T.ToolError("that doesn't look like an email address; give one plain address")
+        pk = profile_key(name)
+        if self.links.issued("verify", pk, 86400) >= 3:
+            raise T.ToolError("you've had 3 confirmation emails today; try again tomorrow")
+        if self.mailer.count() >= int(self.cfg.value("email.max_per_day")):
+            raise T.ToolError("I've sent all the email I'm allowed to today; try again tomorrow")
+        try:
+            self.profiles.set_email(name, addr)
+            self.profiles.claim(name, radio)
+        except ValueError as e:
+            raise T.ToolError(str(e))
+        ttl = float(self.cfg.value("email.confirm_hours")) * 3600
+        code = f"{secrets.randbelow(1000000):06d}"
+        token = self.links.issue("verify", pk, ttl, key=str(radio or "").lower(), name=name, address=addr)
+        self.links.issue("code", pk, ttl, token=f"{pk}:{code}", name=name, address=addr)
+        prof = self.profiles.get(name)
+        foot, headers = self.email_footer(prof)
+        body = (f'Someone using the mesh radio node "{name}" asked {self.cfg.bot_name} to deliver mesh messages to '
+                f"this address.\n\nIf that was you, confirm it either way:\n\n"
+                f"  - send {self.cfg.bot_name} this direct message:  confirm {code}\n"
+                f"  - or open:  {self.public_base()}/v/{token}\n\n"
+                f"This works for {ttl / 3600:g} hours. If it wasn't you, ignore this email: nothing more is sent "
+                f"unless the address is confirmed.\n" + foot)
+        try:
+            await self.mailer.send(addr, f"Confirm your email for {self.cfg.bot_name}", body, headers)
+        except MailError:
+            self.mailer.record("confirm", name, radio or via, name, "failed")
+            self.links.cancel("verify", pk)
+            self.links.cancel("code", pk)
+            raise T.ToolError("the address is saved but the confirmation email didn't go out (mail server "
+                              "problem); set it again later")
+        self.mailer.record("confirm", name, radio or via, name, "sent", len(body))
+        log.info("confirmation email sent for %s's profile (%s) via %s", name, mask_email(addr), via)
+        return (f"Saved {addr}. I emailed it a 6-digit code: send me 'confirm' and the code, or use the link in "
+                "that email. Nothing is delivered there until then.")
+
+    def email_confirm_code(self, name: str, code: str) -> str:
+        """Confirm with the emailed code. Raises ToolError on a wrong or missing code (5 wrong tries cancel it)."""
+        pk = profile_key(name)
+        code = re.sub(r"\D", "", str(code or ""))
+        if not self.links.find("code", pk):
+            raise T.ToolError("there's no email waiting to be confirmed; set your email first")
+        rec = self.links.consume("code", f"{pk}:{code}") if len(code) == 6 else None
+        if not rec:
+            left = self.links.fail("code", pk, 5)
+            raise T.ToolError(f"that code isn't right ({left} tries left)" if left else
+                              "that code isn't right, and after 5 tries it's cancelled; set your email again")
+        return self.email_confirmed(rec)
+
+    def email_confirmed(self, rec: dict) -> str:
+        """Finish a confirmation (by code or by link): mark the address confirmed and drop the other route."""
+        name = str(rec.get("name") or rec["profile"])
+        self.links.cancel("verify", rec["profile"])
+        self.links.cancel("code", rec["profile"])
+        if not self.profiles.confirm_email(name, rec.get("address")):
+            raise T.ToolError("that address is no longer the one on the profile; set your email again")
+        log.info("email confirmed for %s's profile", name)
+        return "Confirmed. Other mesh users can now have messages emailed to you; say 'turn my email off' to pause."
+
+    async def email_change(self, who: str, radio: str | None, email: str = "", email_enabled: str = "",
+                           email_code: str = "") -> str:
+        """The email part of my_profile (the caller has already checked that `radio` owns the profile)."""
+        if not self.cfg.tool_flags()["_email"]:
+            raise T.ToolError("email isn't set up here")
+        if email_code:
+            return self.email_confirm_code(who, email_code)
+        if email:
+            if email.lower() in ("none", "clear", "remove", "-"):
+                gone = self.profiles.remove_email(who)
+                self.links.cancel("verify", profile_key(who))
+                self.links.cancel("code", profile_key(who))
+                return "Removed your email address." if gone else "No email address was saved."
+            return await self.email_start(who, email, radio, "dm")
+        state = email_state(self.profiles.get(who))
+        if not state:
+            raise T.ToolError("no email address is saved; give one first")
+        if state == "waiting":
+            raise T.ToolError("that address isn't confirmed yet; send the code from the confirmation email")
+        on = email_enabled.lower() == "on"
+        self.profiles.email_switch(who, on)
+        return "Email to you is on." if on else "Email to you is off. Say 'turn my email on' to resume."
+
+    # ---------- relaying a message to another user's address ----------
+    def email_recipient(self, to: str) -> dict:
+        """The one profile `to` names among those accepting email: exact name, else a unique part of it."""
+        want = profile_key(to)
+        ready = [p for p in self.profiles.all() if email_ready(p)]
+        hits = [p for p in ready if profile_key(p["name"]) == want] or \
+            [p for p in ready if want and want in profile_key(p["name"])]
+        if not want or not hits:
+            raise T.ToolError(f"{clean_name(to) or 'that person'} hasn't set up email with me. They can DM me "
+                              "'set my email to ...' to be reachable")
+        if len(hits) > 1:
+            raise T.ToolError("more than one person matches: " + ", ".join(p["name"] for p in hits[:5])
+                              + ". Use the full name")
+        return hits[0]
+
+    async def email_user(self, ch: dict, to: str, text: str) -> str:
+        """Email `text` from this DM's sender to the mesh user `to`. Returns what to tell the sender; raises
+        ToolError with the reason when it can't be sent. The sender never learns the address."""
+        if not ch.get("dm"):
+            raise T.ToolError("email goes out by direct message only: DM me 'email <name>: <message>'")
+        if not self.mailer.ready():
+            raise T.ToolError("email isn't set up here")
+        sender = str(ch.get("_sender") or ch.get("sender") or "").strip()
+        text = "\n".join(l.rstrip() for l in str(text or "").strip().splitlines())
+        limit = int(self.cfg.value("email.max_chars"))
+        if not text:
+            raise T.ToolError("there's no message to send: 'email <name>: <message>'")
+        if len(text) > limit:
+            raise T.ToolError(f"that message is too long to email ({len(text)} characters, the limit is {limit})")
+        prof = self.email_recipient(to)
+        who = prof["name"]
+        if ch.get("_dry_run"):
+            return f"Would email {who} (playground: nothing sent)."
+        radio = str(self.dm_keys.get(ch.get("name") or "") or "").lower()
+        if not sender or not radio:
+            raise T.ToolError("I don't know which radio this came from")
+        c = self.cfg.section("email")
+        if self.mailer.count(kind="relay", key=radio[:12]) >= int(c["per_sender_per_day"]):
+            raise T.ToolError(f"you've reached today's limit of {c['per_sender_per_day']} emails")
+        if self.mailer.count(kind="relay", to=who) >= int(c["per_recipient_per_day"]):
+            raise T.ToolError(f"{who} has had as many emails as I'll send them today")
+        if self.mailer.count() >= int(c["max_per_day"]):
+            raise T.ToolError("I've sent all the email I'm allowed to today; try again tomorrow")
+        if ch.get("mode") != "live" or not self.cfg.enabled:
+            log.info("[%s] would email %s (%d chars; DMs not live)", ch.get("name"), who, len(text))
+            return f"Would email {who} (direct messages aren't live, so nothing was sent)."
+        foot, headers = self.email_footer(prof)
+        when = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
+        body = (f"{sender} sent you this over the radio mesh:\n\n{text}\n\n"
+                f'From the mesh node "{sender}" (key {radio[:8]}), {when}.\n' + foot)
+        try:
+            await self.mailer.send(prof["email"]["address"], f"Mesh message from {sender}", body, headers)
+        except MailError:
+            self.mailer.record("relay", sender, radio, who, "failed", len(text))
+            raise T.ToolError("I couldn't send that (mail server problem); try again later")
+        self.mailer.record("relay", sender, radio, who, "sent", len(text))
+        log.info("[%s] emailed %s for %s (%d chars)", ch.get("name"), who, sender, len(text))
+        return f"Emailed {who}. Replies to the email don't come back to the mesh."
+
+    async def email_tool(self, ch: dict, args: dict) -> tuple[str, dict]:
+        """The email_user model tool."""
+        return await self.email_user(ch, str(args.get("to") or ""), str(args.get("message") or "")), {"action": True}
+
+    async def email_relay_reply(self, name: str, trigger: Msg, to: str, text: str) -> None:
+        """'email <name>: <message>' by DM, without a model call, so the words go out exactly as written."""
+        self.cfg.reload()
+        ch = self.conversation(name)
+        if not ch:
+            return
+        try:
+            said = await self.email_user({**ch, "_sender": trigger.sender}, to, text)
+        except T.ToolError as e:
+            said = str(e)[:1].upper() + str(e)[1:] + "."
+        await self._canned_reply(name, trigger, said, "email")
+
+    async def email_code_reply(self, name: str, trigger: Msg, code: str) -> None:
+        """'confirm 482913' by DM, without a model call."""
+        self.cfg.reload()
+        ch = self.conversation(name)
+        if not ch:
+            return
+        try:
+            self.profiles.authorize(trigger.sender, self.dm_keys.get(name))
+            text = self.email_confirm_code(trigger.sender, code)
+        except (T.ToolError, NotOwner) as e:
+            text = str(e)[:1].upper() + str(e)[1:] + "."
+        await self._canned_reply(name, trigger, text, "email_code")
 
     async def send_profile_link(self, ch: dict, sender: str) -> str:
         """DM `sender` a one-time link to the profile edit page. The link is sent as its own message and is kept
@@ -1445,6 +1671,7 @@ class Bot:
             "region_collector": {**self.regions.status(), "loop_error": self._rc_err or None},
             "features": {"new": self.features.open_count()},
             "profiles": self.profiles.count(),
+            "email": self.mailer.status(),
             "resources": self.resources.count(),
             "tips": {"channel": str(self.cfg.value("tips.channel") or ""), "people": self.engagement.count(),
                      "last_channel_tip": self.state.get("last_channel_tip")},

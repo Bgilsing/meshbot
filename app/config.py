@@ -50,7 +50,7 @@ class Secrets:
     """Secrets set from the web UI, in data/secrets.json (mode 600). Values never leave the server.
 
     Keys: "llm_api_key", "openhop_api_key", "qrz_username"/"qrz_password", "repeaterbook_token",
-    "guest_passwords" ("Name=password" lines), "web_password_hash", "region_mqtt_password",
+    "guest_passwords" ("Name=password" lines), "web_password_hash", "region_mqtt_password", "smtp_password",
     "channel:<channel name>" (32 hex chars).
     """
 
@@ -201,6 +201,9 @@ class Config:
         return {"_follow_features": bool(self.value("features.notify_followers")),
                 "_region_requests": bool(self.value("region_collector.enabled"))
                 and bool(self.value("region_collector.user_requests")),
+                "_email": bool(self.value("email.enabled")) and bool(str(self.value("email.smtp_host") or "").strip())
+                and bool(str(self.value("email.from_address") or "").strip())
+                and bool(str(self.value("features.public_url") or "").strip()),
                 "_profile_links": bool(self.value("profile_links.enabled"))
                 and bool(str(self.value("features.public_url") or "").strip())}
 

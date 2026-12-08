@@ -6,6 +6,8 @@ Off unless PUBLIC_PORT is set.
 - The profile edit page (`/p/<token>`): reached only through a one-time link the bot sent by direct message.
   Opening it doesn't use the link up (previewers fetch links); saving does. Unknown, used and expired links all
   get the same answer. No JavaScript, nothing cached, a request limit per client address.
+- Email confirmation (`/v/<token>`) and stop (`/u/<token>`) pages, linked from the emails the bot sends. Each
+  shows one button; only pressing it (a POST) does anything, so a mail scanner opening the link changes nothing.
 """
 from __future__ import annotations
 
@@ -20,7 +22,7 @@ from aiohttp import web
 
 from . import profiles as P
 from .features import asks as ask_count, scrub
-from .tools import capabilities
+from .tools import ToolError, capabilities
 
 log = logging.getLogger("meshbot.public")
 BOT = web.AppKey("bot", object)
@@ -173,13 +175,14 @@ p { margin:0 0 12px; } .muted { color:var(--muted); font-size:14px; }
 .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; }
 label { display:block; font-weight:600; margin:14px 0 4px; }
 label small { font-weight:400; color:var(--muted); }
-input[type=text], select { width:100%; padding:8px 10px; font:inherit; color:inherit; background:var(--bg);
+input[type=text], input[type=email], select { width:100%; padding:8px 10px; font:inherit; color:inherit; background:var(--bg);
   border:1px solid var(--line); border-radius:8px; }
 .attr { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:8px; margin-top:6px; }
 .attr span { align-self:center; overflow-wrap:anywhere; }
 button { margin-top:20px; padding:10px 18px; font:inherit; font-weight:600; color:#fff; background:var(--accent);
   border:0; border-radius:8px; cursor:pointer; }
 .err { color:var(--bad); font-weight:600; }
+label.check { font-weight:400; display:flex; gap:8px; align-items:center; }
 """
 
 
@@ -230,6 +233,19 @@ def _edit_form(bot, rec: dict, prof: dict, error: str = "", vals: dict | None = 
     new = "".join(f'<div class="attr"><input type="text" name="newk{i}" placeholder="name, e.g. bands" '
                   f'maxlength="{P.ATTR_KEY}"><input type="text" name="newv{i}" placeholder="what to remember" '
                   f'maxlength="{P.ATTR_VALUE}"></div>' for i in range(NEW_ATTR_ROWS))
+    mail = ""
+    if bot.mailer.ready():
+        state = P.email_state(prof)
+        addr = v["email"] if "email" in v else ((prof.get("email") or {}).get("address") or "")
+        on = v["email_on"] if "email_on" in v else state != "off"
+        note = {"": "Not set.", "waiting": "Waiting for you to confirm it: check that inbox.",
+                "on": "Confirmed.", "off": "Confirmed, switched off."}[state]
+        mail = f"""<h2>Email</h2>
+<p class="muted">Other mesh users can ask the bot to email you a message. They never see your address. A new
+address gets a confirmation email first and isn't used until you confirm it. Empty the box to remove it. {note}</p>
+<input type="email" name="email" value="{e(str(addr))}" maxlength="254" placeholder="you@example.org">
+<label class="check"><input type="checkbox" name="email_on" value="1"{" checked" if on else ""}> Deliver emails
+to me</label>"""
     mins = max(1, round((rec["exp"] - time.time()) / 60))
     body = f"""<p class="muted">Profile of <b>{e(str(rec.get("name") or rec["profile"]))}</b>. This page works for
 about {mins} more minute{"" if mins == 1 else "s"} and for one save.</p>
@@ -244,6 +260,7 @@ about {mins} more minute{"" if mins == 1 else "s"} and for one save.</p>
 <p class="muted">Named notes of your own, like a home repeater or how you like answers. Empty a value to forget
 it. Up to {P.MAX_ATTRS}.</p>
 {rows}{new}
+{mail}
 <button type="submit">Save profile</button>
 </form>"""
     return _page(bot, "Edit your profile", body, status=400 if error else 200)
@@ -276,8 +293,15 @@ async def edit_post(request):
         if k:
             attrs[k] = str(form.get(f"newv{i}") or "")
     prof = bot.profiles.get(name) or {}
+    mail_on = bot.mailer.ready() and "email" in form
+    addr = str(form.get("email") or "").strip()
+    old_addr = (prof.get("email") or {}).get("address") or ""
+    if mail_on:
+        vals.update(email=addr, email_on=bool(form.get("email_on")))
     try:
         bot.profiles.authorize(name, rec.get("key"))
+        if mail_on and addr and not P.valid_email(addr):
+            raise ValueError("that doesn't look like an email address")
         if P.clean(vals["units"]).lower() not in ("",) + P.UNITS:
             raise ValueError("units must be imperial or metric")
         for raw in attrs:
@@ -288,18 +312,90 @@ async def edit_post(request):
             raise ValueError(f"a profile holds at most {P.MAX_ATTRS} of these; empty one to make room")
         if not bot.links.consume("edit", token):   # everything checked: use the link up, then save
             return _gone(bot)
-        bot.profiles.set(name, **vals)
+        bot.profiles.set(name, **{k: vals[k] for k in ("location", "units", "about")})
         if attrs:
             bot.profiles.set_attrs(name, attrs)
         bot.profiles.claim(name, rec.get("key"))
     except ValueError as err:
         return _edit_form(bot, rec, prof, error=str(err)[:1].upper() + str(err)[1:] + ".", vals=vals)
+    note = ""
+    if mail_on:
+        try:
+            if not addr and old_addr:
+                bot.profiles.remove_email(name)
+                bot.links.cancel("verify", rec["profile"])
+                bot.links.cancel("code", rec["profile"])
+            elif addr and addr != old_addr:
+                await bot.email_start(name, addr, rec.get("key"), "web")
+                note = (f"A confirmation email is on its way to {addr}. Use the link in it, or send the bot the "
+                        "code, to finish.")
+            elif addr and P.email_state(prof) in ("on", "off"):
+                bot.profiles.email_switch(name, vals["email_on"])
+        except ToolError as err:
+            note = "Email: " + str(err) + "."
     log.info("profile of %s saved from the web page", name)
-    saved = P.describe(P.public_view(bot.profiles.get(name))) or "nothing saved"
+    saved = P.describe(bot.profiles.get(name)) or "nothing saved"
     return _page(bot, "Profile saved",
                  f'<div class="card"><p><b>Saved.</b> {html.escape(saved)}.</p>'
+                 + (f'<p>{html.escape(note)}</p>' if note else "") +
                  '<p class="muted">This link is now used up. Send <b>edit my profile</b> by direct message for '
                  'another, or just tell the bot what to change.</p></div>')
+
+
+def _button_page(bot, title: str, text: str, button: str) -> web.Response:
+    return _page(bot, title, f'<form method="post" class="card"><p>{html.escape(text)}</p>'
+                             f'<button type="submit" style="margin-top:4px">{html.escape(button)}</button></form>')
+
+
+def _done(bot, title: str, text: str) -> web.Response:
+    return _page(bot, title, f'<div class="card"><p>{html.escape(text)}</p></div>')
+
+
+async def verify_page(request):
+    """Email confirmation. GET shows the button; POST confirms and uses the link up."""
+    bot = request.app[BOT]
+    if _limited(request):
+        return _page(bot, "Too many requests", '<div class="card"><p>Wait a minute and try again.</p></div>', 429)
+    token = request.match_info["token"]
+    rec = bot.links.peek("verify", token)
+    if not rec:
+        return _gone(bot)
+    who = str(rec.get("name") or rec["profile"])
+    if request.method != "POST":
+        return _button_page(bot, "Confirm your email",
+                            f'Deliver mesh messages for the node "{who}" to this email address?', "Yes, confirm")
+    if not bot.links.consume("verify", token):
+        return _gone(bot)
+    try:
+        bot.email_confirmed(rec)
+    except ToolError as err:
+        return _done(bot, "Not confirmed", str(err)[:1].upper() + str(err)[1:] + ".")
+    return _done(bot, "Email confirmed", "Done. Other mesh users can now have messages emailed to you. Every email "
+                                         "has a link to stop them.")
+
+
+async def stop_page(request):
+    """Stop link in every email. GET shows the button; POST (also a mail client's one-click unsubscribe) switches
+    email off for that profile. The link keeps working, so pressing it twice is harmless."""
+    bot = request.app[BOT]
+    if _limited(request):
+        return _page(bot, "Too many requests", '<div class="card"><p>Wait a minute and try again.</p></div>', 429)
+    prof = bot.profiles.by_stop(request.match_info["token"])
+    if not prof:
+        return _gone(bot)
+    if request.method != "POST":
+        return _button_page(bot, "Stop these emails",
+                            f'Stop {bot.cfg.bot_name} sending email to this address for the node "{prof["name"]}"?',
+                            "Stop emails")
+    if P.email_state(prof) == "waiting":
+        bot.profiles.remove_email(prof["name"])      # never confirmed: forget the address altogether
+        bot.links.cancel("verify", P.key(prof["name"]))
+        bot.links.cancel("code", P.key(prof["name"]))
+    else:
+        bot.profiles.email_switch(prof["name"], False)
+    log.info("email stopped for %s's profile from the stop link", prof["name"])
+    return _done(bot, "Emails stopped", "Done. No more email will be sent to this address. The node's owner can "
+                                        "switch it back on by messaging the bot.")
 
 
 def make_public_app(bot) -> web.Application:
@@ -307,6 +403,9 @@ def make_public_app(bot) -> web.Application:
     app[BOT] = bot
     app.router.add_get("/p/{token}", edit_get)
     app.router.add_post("/p/{token}", edit_post)
+    for path, handler in (("/v/{token}", verify_page), ("/u/{token}", stop_page)):
+        app.router.add_get(path, handler)
+        app.router.add_post(path, handler)
     app.router.add_get("/", page)
     app.router.add_get("/features.json", data)
     app.router.add_get("/favicon.svg", icon)

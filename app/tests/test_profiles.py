@@ -46,7 +46,8 @@ def test_store_limits_and_bad_units(tmp_path):
 
 def test_tool_gating_and_rule():
     assert "my_profile" in T.enabled_tools({"profiles": True}) and "my_profile" not in T.enabled_tools({})
-    assert T.DEFS["my_profile"]["parameters"]["required"] == ["action", "location", "units", "about", "attributes"]
+    assert T.DEFS["my_profile"]["parameters"]["required"] == ["action", "location", "units", "about", "attributes", "email", "email_enabled",
+                                                              "email_code"]
     rule = tool_rules({"profiles": True}, 3)
     assert "my_profile" in rule and "ZIP" in rule
     assert T.summarize_args("my_profile", {"action": "set", "location": "62701", "units": "", "about": ""}) \

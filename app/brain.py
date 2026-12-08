@@ -163,6 +163,11 @@ def tool_rules(channel: dict, max_calls: int) -> str:
         out.append("- send_advert broadcasts your advert so nodes can add you as a contact and send you direct "
                    "messages. Call it only when someone asks you to advert / advertise / announce yourself, then "
                    "say whether it went out.")
+    if "email_user" in names:
+        out.append("- When someone asks you to email another mesh user, call email_user with that person's mesh name "
+                   "and the message word for word, then tell them plainly whether it was sent (use the tool's "
+                   "answer). Only people who registered an address can be emailed; you can't email an address "
+                   "someone types.")
     if "profile_link" in names:
         out.append("- When someone asks for a link or a web page to edit their profile, call profile_link; it sends "
                    "the link itself as a separate message, so just say it's on its way. Never write a link yourself.")
@@ -172,6 +177,11 @@ def tool_rules(channel: dict, max_calls: int) -> str:
                    "(home repeater, bands, how they like answers...) goes in its attributes, each with a short "
                    "name; value 'none' forgets one. Saving and showing work only in direct messages; on a channel, "
                    "tell them to DM you.")
+        if channel.get("_email") and channel.get("dm"):
+            out.append("- my_profile also keeps their own email address (email), pauses or resumes it "
+                       "(email_enabled) and takes the 6-digit code from the confirmation email (email_code). An "
+                       "address is used only after they confirm it. Never repeat anyone's email address except to "
+                       "its owner in their own direct messages.")
     elif channel.get("_dm_profiles") and not channel.get("dm"):
         out.append("- People can have you remember their location, units, a line about themselves and other named "
                    "preferences by direct message (a ZIP code works). If someone here asks to save, see or clear "
@@ -298,6 +308,7 @@ class Brain:
         self.follow_hook = None  # set by Bot: async (channel, args) -> (text, meta)
         self.region_hook = None  # (channel, args) -> (text, meta): scan_repeater
         self.profile_link_hook = None  # (channel) -> (text, meta): profile_link
+        self.email_hook = None  # (channel, args) -> (text, meta): email_user
         self.hass = HassTools(self)
         self.callsigns = CallsignLookup(cfg, lambda: self.client)
 
@@ -489,6 +500,10 @@ class Brain:
             if self.feature_note_hook is None:
                 raise T.ToolError("feature requests are not available")
             return await self.feature_note_hook(channel or {}, args)
+        if name == "email_user":
+            if self.email_hook is None:
+                raise T.ToolError("email is not available")
+            return await self.email_hook(channel or {}, args)
         if name == "profile_link":
             if self.profile_link_hook is None:
                 raise T.ToolError("profile links are not available")

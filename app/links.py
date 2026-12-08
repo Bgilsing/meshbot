@@ -80,6 +80,30 @@ class LinkStore:
             self._save(d)
             return r
 
+    def find(self, kind: str, profile: str) -> dict | None:
+        """The live link of `kind` for `profile`, whatever its token."""
+        now = time.time()
+        for r in self._load()["links"].values():
+            if r["kind"] == kind and r["profile"] == profile and r.get("exp", 0) > now:
+                return r
+        return None
+
+    def fail(self, kind: str, profile: str, max_tries: int) -> int:
+        """Count a wrong guess against the profile's link of `kind`; at `max_tries` it is cancelled. Returns the
+        guesses left (0 = cancelled or there was none)."""
+        with self._lock:
+            d = self._load()
+            now = time.time()
+            for h, r in list(d["links"].items()):
+                if r["kind"] == kind and r["profile"] == profile and r.get("exp", 0) > now:
+                    r["tries"] = int(r.get("tries", 0)) + 1
+                    left = max_tries - r["tries"]
+                    if left <= 0:
+                        del d["links"][h]
+                    self._save(d)
+                    return max(0, left)
+            return 0
+
     def cancel(self, kind: str, profile: str) -> None:
         with self._lock:
             d = self._load()

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -43,6 +44,35 @@ def same_key(a: str, b: str) -> bool:
 def public_view(p: dict | None) -> dict:
     """A profile without what only its owner may see."""
     return {k: v for k, v in (p or {}).items() if k not in PRIVATE}
+
+
+EMAIL_RE = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                      r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+")
+
+
+def valid_email(s) -> str | None:
+    """The address, trimmed, when it is one plain address; else None."""
+    s = str(s or "").strip().strip("<>")
+    return s if len(s) <= 254 and EMAIL_RE.fullmatch(s) and ".." not in s else None
+
+
+def mask_email(addr) -> str:
+    """'b***@example.org': enough for an admin to recognise, not enough to use."""
+    local, _, domain = str(addr or "").partition("@")
+    return f"{local[:1]}***@{domain}" if domain else ""
+
+
+def email_state(p: dict | None) -> str:
+    """'' (none), 'waiting' (not confirmed yet), 'off' (confirmed, switched off) or 'on'."""
+    e = (p or {}).get("email") or {}
+    if not e.get("address"):
+        return ""
+    return "waiting" if not e.get("confirmed_at") else ("on" if e.get("enabled", True) else "off")
+
+
+def email_ready(p: dict | None) -> str | None:
+    """The address mail may go to: confirmed by its owner and switched on. Otherwise None."""
+    return p["email"]["address"] if email_state(p) == "on" else None
 
 
 def key(name: str) -> str:
@@ -131,6 +161,60 @@ class ProfileStore:
             self._save(items)
             return True
 
+    def _email(self, name: str, change) -> dict | None:
+        with self._lock:
+            items = self.load()
+            p = items.get(key(name))
+            if p is None:
+                if not key(name):
+                    raise ValueError("a profile needs a sender name")
+                p = items[key(name)] = {"name": clean(name, LIMITS["name"])}
+            out = change(p)
+            p["updated"] = time.time()
+            self._save(items)
+            return out
+
+    def set_email(self, name: str, address: str) -> dict:
+        """Save a new address, unconfirmed: nothing is sent to it until its owner confirms."""
+        addr = valid_email(address)
+        if not addr:
+            raise ValueError("that doesn't look like an email address")
+
+        def change(p):
+            p["email"] = {"address": addr, "confirmed_at": None, "enabled": True, "stop": secrets.token_urlsafe(16)}
+            return p["email"]
+        return self._email(name, change)
+
+    def confirm_email(self, name: str, address: str) -> bool:
+        """Mark the address confirmed, if it is still the one saved."""
+        def change(p):
+            e = p.get("email") or {}
+            if e.get("address") != address:
+                return False
+            e["confirmed_at"], e["enabled"] = time.time(), True
+            return True
+        return bool(self._email(name, change)) if self.get(name) else False
+
+    def email_switch(self, name: str, on: bool) -> bool:
+        def change(p):
+            if not (p.get("email") or {}).get("address"):
+                return False
+            p["email"]["enabled"] = bool(on)
+            return True
+        return bool(self._email(name, change)) if self.get(name) else False
+
+    def remove_email(self, name: str) -> bool:
+        return bool(self._email(name, lambda p: p.pop("email", None))) if self.get(name) else False
+
+    def by_stop(self, token: str) -> dict | None:
+        """The profile whose emails carry this stop token."""
+        token = str(token or "")
+        for p in self.load().values():
+            stop = (p.get("email") or {}).get("stop")
+            if stop and token and secrets.compare_digest(stop, token):
+                return p
+        return None
+
     def set_attrs(self, name: str, attrs: dict) -> dict:
         """Add or change named attributes; an empty value removes one. Raises ValueError on a bad name or when
         the profile would hold more than MAX_ATTRS."""
@@ -188,4 +272,9 @@ def describe(p: dict | None) -> str:
     bits = [f"location {p['location']}" if p.get("location") else "",
             f"prefers {p['units']} units" if p.get("units") else "", p.get("about") or ""]
     bits += [f"{k}: {v}" for k, v in (p.get("attrs") or {}).items()]
+    state = email_state(p)   # only present in the owner's own view (public_view drops it)
+    if state:
+        bits.append(f"email {p['email']['address']} ("
+                    + {"waiting": "not confirmed yet", "off": "confirmed, switched off",
+                       "on": "confirmed, on"}[state] + ")")
     return "; ".join(b for b in bits if b)

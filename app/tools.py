@@ -422,13 +422,30 @@ DEFS["my_profile"] = {
                        "items": {"type": "object", "properties": {
                            "name": {"type": "string", "description": "Short attribute name, e.g. 'bands'"},
                            "value": {"type": "string", "description": "What to remember, or 'none' to forget it"}},
-                           "required": ["name", "value"], "additionalProperties": False}}},
-        "required": ["action", "location", "units", "about", "attributes"]}}
+                           "required": ["name", "value"], "additionalProperties": False}},
+        "email": {"type": "string", "description": "For set: their own email address, so other mesh users can have "
+                                                   "messages delivered to it. Copy it exactly as they typed it. "
+                                                   "'none' removes it. Empty = unchanged."},
+        "email_enabled": {"type": "string", "enum": ["", "on", "off"],
+                          "description": "For set: 'off' pauses email to them, 'on' resumes it. Empty = unchanged."},
+        "email_code": {"type": "string", "description": "For set: the 6-digit code from the confirmation email, "
+                                                        "when they give it. Empty otherwise."}},
+        "required": ["action", "location", "units", "about", "attributes", "email", "email_enabled",
+                     "email_code"]}}
 DEFS["profile_link"] = {
     "description": "Send the asker a private one-time link to a web page where they can edit their saved profile "
                    "(easier than typing it over the radio). The link goes out as its own message. Only when they "
                    "ask for a link or a page to edit their profile.",
     "parameters": {"type": "object", "properties": {}, "required": []}}
+DEFS["email_user"] = {
+    "description": "Email a message to another mesh user at the address they registered with you. Use when the "
+                   "asker wants someone emailed or reached by email. You never see or need the address: give the "
+                   "person's mesh name.",
+    "parameters": {"type": "object", "properties": {
+        "to": {"type": "string", "description": "The recipient's mesh node name, as the asker gave it"},
+        "message": {"type": "string", "description": "The asker's message, word for word. Don't add, drop, "
+                                                     "summarize or reword anything."}},
+        "required": ["to", "message"]}}
 DEFS["follow_feature"] = {
     "description": "Sign the asker up for (or off) a direct message when a feature request's status changes "
                    "(planned, done...). Only when they ask to follow / watch / get updates on, or unfollow, a request.",
@@ -468,6 +485,8 @@ def enabled_tools(channel: dict) -> list[str]:
         names += ["request_feature", "add_feature_note"]
     if channel.get("profiles"):
         names.append("my_profile")
+    if channel.get("profiles") and channel.get("dm") and channel.get("_email"):
+        names.append("email_user")
     if channel.get("profiles") and channel.get("dm") and channel.get("_profile_links"):
         names.append("profile_link")
     if channel.get("mesh_data") and channel.get("_region_requests"):
@@ -491,6 +510,7 @@ HELP = {
     "add_feature_note": "Add detail to a feature request: 'add to #3: ...'",
     "follow_feature": "Follow a feature request for DM updates: 'follow #3' / 'unfollow #3'",
     "scan_repeater": "Scan a repeater's regions for the map: 'scan regions on <repeater>'",
+    "email_user": "Email another mesh user who registered an address (by DM): 'email Bob: running late'",
     "profile_link": "Edit your profile on a web page (by DM): 'edit my profile'",
     "my_profile": "Remember your location and units (by DM): 'remember my zip 62701'",
 }

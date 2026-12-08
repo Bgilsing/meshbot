@@ -26,7 +26,8 @@ from . import geo, schema
 from . import tools as T
 from .config import DATA, atomic_write, prompt_slug
 from .features import issue_url
-from .profiles import clean
+from .mailer import MailError
+from .profiles import clean, email_state, mask_email, valid_email
 from .resources import LIMITS as RES_LIMITS
 
 log = logging.getLogger("meshbot.web")
@@ -251,7 +252,8 @@ def settings_payload(cfg) -> dict:
                         "guest_passwords": [l.partition("=")[0].strip() for l in
                                             (cfg.secrets.get("guest_passwords") or "").splitlines() if l.strip()],
                         "web_password": bool(cfg.secrets.get("web_password_hash")),
-                        "region_mqtt_password": bool(cfg.secrets.get("region_mqtt_password"))},
+                        "region_mqtt_password": bool(cfg.secrets.get("region_mqtt_password")),
+                        "smtp_password": bool(cfg.secrets.get("smtp_password"))},
             "config_error": cfg.last_error}
 
 
@@ -346,6 +348,9 @@ async def post_secrets(request):
     if "region_mqtt_password" in body:
         cfg.secrets.set("region_mqtt_password", (body["region_mqtt_password"] or "").strip() or None)
         log.info("region collector MQTT password %s from web", "updated" if body["region_mqtt_password"] else "cleared")
+    if "smtp_password" in body:
+        cfg.secrets.set("smtp_password", (body["smtp_password"] or "").strip() or None)
+        log.info("SMTP password %s from web", "updated" if body["smtp_password"] else "cleared")
     if "guest_passwords" in body:
         text = "\n".join(l.strip() for l in str(body["guest_passwords"] or "").splitlines() if l.strip())
         bad = [l for l in text.splitlines() if "=" not in l]
@@ -616,7 +621,31 @@ async def feature_delete(request):
 
 @routes.get("/api/profiles")
 async def profiles(request):
-    return J(request.app[BOT].profiles.all())
+    out = []
+    for p in request.app[BOT].profiles.all():   # the address is masked and the stop token left out
+        e = p.get("email") or {}
+        out.append({**{k: v for k, v in p.items() if k != "email"},
+                    **({"email": {"address": mask_email(e.get("address")), "state": email_state(p)}} if e else {})})
+    return J(out)
+
+
+@routes.post("/api/email/test")
+async def email_test(request):
+    """Send one test email to an address the admin gives, to check the mail server before switching email on."""
+    bot = request.app[BOT]
+    body = await request.json()
+    to = valid_email(body.get("to"))
+    if not to:
+        return J({"error": "enter one email address"}, 400)
+    text = (f"This is a test email from {bot.cfg.bot_name}, a bot on a MeshCore radio mesh.\n\nIf you can read "
+            "this, the mail server settings work. Check that it arrived in the inbox, not in spam.\n")
+    try:
+        await bot.mailer.send(to, f"Test email from {bot.cfg.bot_name}", text)
+    except MailError as e:
+        bot.mailer.record("test", "admin", "", "", "failed")
+        return J({"error": str(e)}, 502)
+    bot.mailer.record("test", "admin", "", "", "sent", len(text))
+    return J({"ok": True})
 
 
 @routes.post("/api/profiles/{name}/release")

@@ -144,6 +144,26 @@ function directCard(s) {
 }
 
 // New repeater alerts: state plus a "Check now" button (same caps and modes as the scheduled check).
+// Email: whether mail can go out, today's counts, the last error and a "send a test" box.
+function emailCard(m) {
+  m = m || {};
+  const to = h("input", { type: "email", placeholder: "you@example.org", style: "width:200px" });
+  const state = !m.enabled ? h("span", { class: "muted" }, "off") : m.ready ? "on" : h("span", { style: "color:var(--bad)" }, "on, but not set up");
+  return h("div", { class: "card" }, cardTitle("Email", "email"),
+    h("div", { class: "kv" },
+      h("div", {}, "Status"), h("div", {}, state),
+      h("div", {}, "Sent today"), h("div", {}, `${m.sent_today || 0} (${m.relayed_today || 0} relayed)` + (m.failed_today ? `, ${m.failed_today} failed` : "")),
+      h("div", {}, "Last sent"), h("div", {}, m.last_ok ? ago(m.last_ok) : h("span", { class: "muted" }, "not since restart"))),
+    (m.missing || []).length ? h("div", { class: "muted small", style: "margin-top:4px" }, "Still needed: " + m.missing.join(", ") + ".") : "",
+    m.last_error ? h("div", { class: "small", style: "color:var(--bad);margin-top:4px" }, m.last_error) : "",
+    h("div", { class: "row", style: "margin-top:6px" }, to, h("button", { onclick: async e => {
+      if (!to.value) return;
+      e.target.disabled = true; e.target.textContent = "Sending...";
+      try { await api("POST", "/api/email/test", { to: to.value }); toast("Test email sent: check the inbox and the spam folder"); }
+      catch (err) { toast(err.message || "Test email failed"); }
+      finally { e.target.disabled = false; e.target.textContent = "Send a test email"; draw(true); } } }, "Send a test email")));
+}
+
 function repeaterAlertCard(r) {
   r = r || {};
   const lc = r.last_check;
@@ -289,6 +309,7 @@ TABS.dashboard = async main => {
         directCard(s),
         repeaterAlertCard(s.repeater_alerts),
         regionCard(s.region_collector),
+        emailCard(s.email),
         h("div", { class: "card" }, cardTitle("Last 24 hours", ["defaults", "Channel defaults"]),
           h("div", { class: "kv" },
             h("div", {}, "Heard"), h("div", {}, s.last_24h.heard),
@@ -418,10 +439,11 @@ TABS.profiles = async main => {
     h("h2", {}, h("span", {}, "User profiles"), h("span", { class: "muted small" }, `${items.length} saved`)),
     h("div", { class: "muted small" }, "What people asked the bot to remember about them by direct message: a location (their default for weather and local questions), units, a short line about themselves, and named attributes of their own (home repeater, bands...). Saving or viewing one is DM-only, because channel names can be spoofed; switch \"User profiles\" on per channel to let saved profiles personalize answers there. People can say \"clear my profile\" by DM any time. Stored in data/profiles.json."),
     items.length ? h("table", { style: "margin-top:8px" },
-      h("tr", {}, h("th", {}, "Name"), h("th", {}, "Location"), h("th", {}, "Units"), h("th", {}, "About"), h("th", {}, "Attributes"), h("th", {}, "Updated"), h("th", {}, "")),
+      h("tr", {}, h("th", {}, "Name"), h("th", {}, "Location"), h("th", {}, "Units"), h("th", {}, "About"), h("th", {}, "Attributes"), h("th", {}, "Email"), h("th", {}, "Updated"), h("th", {}, "")),
       ...items.map(p => h("tr", {}, h("td", {}, h("b", {}, p.name)), h("td", {}, p.location || ""), h("td", {}, p.units || ""),
         h("td", { class: "small" }, p.about || ""),
         h("td", { class: "small" }, ...Object.entries(p.attrs || {}).map(([k, v]) => h("div", {}, h("b", {}, k + ": "), v))),
+        h("td", { class: "small" }, p.email ? [p.email.address, h("div", { class: "muted" }, ({ on: "confirmed", off: "switched off", waiting: "not confirmed" })[p.email.state] || "")] : ""),
         h("td", { class: "muted small" }, p.updated ? ago(p.updated) : ""),
         h("td", {}, p.key ? h("button", { title: `Tied to radio ${String(p.key).slice(0, 8)}. Release it if that radio was replaced.`,
           onclick: async () => { if (!confirm(`Release ${p.name}'s profile from its radio? The next node using that name can then claim it.`)) return;
@@ -848,6 +870,7 @@ TABS.settings = async main => {
   const key = h("input", { type: "password", placeholder: sec.llm_api_key ? "(set; type to replace)" : "sk-...", autocomplete: "off", style: "width:320px" });
   const ohKey = h("input", { type: "password", placeholder: sec.openhop_api_key ? "(set; type to replace)" : "API token", autocomplete: "off", style: "width:320px" });
   const rcPw = h("input", { type: "password", placeholder: sec.region_mqtt_password ? "(set)" : "password", autocomplete: "new-password" });
+  const smtpPw = h("input", { type: "password", placeholder: sec.smtp_password ? "(set)" : "password", autocomplete: "new-password" });
   const qrzUser = h("input", { type: "text", placeholder: sec.qrz ? "(set) username" : "QRZ username", autocomplete: "off", style: "width:160px" });
   const qrzPass = h("input", { type: "password", placeholder: "QRZ password", autocomplete: "off", style: "width:160px" });
   const rbToken = h("input", { type: "password", placeholder: sec.repeaterbook_token ? "(set; type to replace)" : "app_...", autocomplete: "off", style: "width:320px" });
@@ -907,6 +930,14 @@ TABS.settings = async main => {
           state.settings = await api("POST", "/api/secrets", { region_mqtt_password: rcPw.value }); toast("MQTT password saved"); showTab("settings"); } }, "Save"),
         sec.region_mqtt_password ? h("button", { class: "danger", onclick: async () => { if (!confirm("Clear the region collector MQTT password?")) return;
           state.settings = await api("POST", "/api/secrets", { region_mqtt_password: null }); showTab("settings"); } }, "Clear") : "")),
+    h("label", { class: "field" }, h("div", {}, "SMTP password", h("div", { class: "help" },
+        "For the mail server login in Settings > Email (an app password limited to SMTP is best). ",
+        sec.smtp_password ? "Set." : "Not set.")),
+      h("div", { class: "row" }, smtpPw,
+        h("button", { class: "primary", onclick: async () => { if (!smtpPw.value) return;
+          state.settings = await api("POST", "/api/secrets", { smtp_password: smtpPw.value }); toast("SMTP password saved"); showTab("settings"); } }, "Save"),
+        sec.smtp_password ? h("button", { class: "danger", onclick: async () => { if (!confirm("Clear the SMTP password?")) return;
+          state.settings = await api("POST", "/api/secrets", { smtp_password: null }); showTab("settings"); } }, "Clear") : "")),
     h("label", { class: "field" }, h("div", {}, "Repeater guest passwords", h("div", { class: "help" },
         "One per line: Repeater name=password. Used by radio queries; others use the default guest password in Mesh data. ",
         (sec.guest_passwords || []).length ? `Set for: ${sec.guest_passwords.join(", ")}. Saving replaces the whole list.` : "None set.")),
