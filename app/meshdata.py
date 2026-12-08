@@ -428,8 +428,11 @@ class MeshTools:
         return text, {"channels": total}
 
     async def heard(self, channel: str, sender: str, text: str, hops: int | None, wait: float) -> dict:
-        """How CoreScope saw a channel message just received: {"observers": n, "via": "A > B"} (keys only when
-        known). Polls for up to `wait` seconds, since CoreScope ingests a packet a few seconds after we hear it.
+        """How CoreScope saw a channel message just received (keys only when known):
+        {"observers": n, "via": "A > B", "relays": n, "direct": {"name": observer, "snr": dB or None}}.
+        `relays` counts the different repeaters that passed it on, over every copy any observer heard. `direct` is
+        an observer that heard the sender's own transmission (no hops), so its SNR is the sender's signal; the best
+        one when there are several. Polls for up to `wait` seconds, since CoreScope ingests a packet a few seconds after we hear it.
         Never raises: no data just means an empty dict."""
         out: dict = {}
         if wait <= 0 or not str(self._m("corescope_url") or "").strip():
@@ -449,20 +452,32 @@ class MeshTools:
                 await asyncio.sleep(1)
             if hit.get("observers"):
                 out["observers"] = len(set(hit["observers"]))
-            if hops and hit.get("packetHash"):
+            if hit.get("packetHash"):
                 pkt = await asyncio.wait_for(self.cs(f"/api/packets/{hit['packetHash']}", ttl=0),
                                              timeout=max(0.5, end - time.monotonic()))
                 home = ""
-                if self.cfg.openhop_api_key:
+                if hops and self.cfg.openhop_api_key:
                     home = str((await self.oh("stats")).get("public_key") or "").lower()
-                paths = []
+                paths, relays, direct = [], set(), []
                 for o in pkt.get("observations") or []:
                     try:
                         path = json.loads(o.get("path_json") or "[]")
                     except (TypeError, ValueError):
                         continue
-                    if len(path) == hops:
+                    if not isinstance(path, list):
+                        continue
+                    relays.update(str(h).lower() for h in path)
+                    if not path and str(o.get("observer_name") or "").strip():
+                        snr, rssi = o.get("snr"), o.get("rssi")
+                        known = isinstance(snr, (int, float)) and not (snr == 0 and not rssi)  # 0/0 = not reported
+                        direct.append((known, float(snr) if known else 0.0, str(o["observer_name"]).strip()))
+                    if hops and len(path) == hops:
                         paths.append((str(o.get("observer_id") or "").lower() != home, path))
+                if relays:
+                    out["relays"] = len(relays)
+                if direct:
+                    known, snr, name = max(direct)
+                    out["direct"] = {"name": name, "snr": snr if known else None}
                 if paths:  # the home observer's copy if there is one, else any copy with our hop count
                     nodes = await self.nodes()
                     out["via"] = " > ".join(self._names_by_prefix(nodes, h).strip() for h in sorted(paths)[0][1])

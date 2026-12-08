@@ -115,9 +115,18 @@ def test_heard_reads_route_and_observers_from_corescope(tmp_path):
     async def nodes():
         return [{"public_key": "11aa" + "0" * 60, "name": "Hilltop"}, {"public_key": "22bb" + "0" * 60, "name": "Downtown"}]
     mt.cs, mt.nodes = cs, nodes
-    assert run(mt.heard("#testbot", "Alice", "ping", 2, 2)) == {"observers": 2, "via": "Hilltop > Downtown"}
+    assert run(mt.heard("#testbot", "Alice", "ping", 2, 2)) == {"observers": 2, "via": "Hilltop > Downtown",
+                                                                "relays": 3}
     assert calls == ["/api/channels/%23testbot/messages", "/api/packets/abcd"]
-    assert run(mt.heard("#testbot", "Alice", "ping", 0, 2)) == {"observers": 2}          # direct: no route to name
+    assert run(mt.heard("#testbot", "Alice", "ping", 0, 2)) == {"observers": 2, "relays": 3}  # direct: no route
+    pkt["observations"] += [{"observer_id": "A", "observer_name": "Valley", "path_json": "[]", "snr": 3.25, "rssi": -90},
+                            {"observer_id": "B", "observer_name": "Hilltop Obs", "path_json": "[]", "snr": 7.5, "rssi": -80},
+                            {"observer_id": "C", "observer_name": "Silent", "path_json": "[]", "snr": 0, "rssi": 0},
+                            {"observer_id": "D", "observer_name": "Far", "path_json": '["11aa"]', "snr": 12, "rssi": -60}]
+    got = run(mt.heard("#testbot", "Alice", "ping", 0, 2))
+    assert got["direct"] == {"name": "Hilltop Obs", "snr": 7.5} and got["relays"] == 3   # best direct copy; 11aa once
+    pkt["observations"] = [o for o in pkt["observations"] if o.get("observer_name") in (None, "Silent")]
+    assert run(mt.heard("#testbot", "Alice", "ping", 0, 2))["direct"] == {"name": "Silent", "snr": None}
     assert run(mt.heard("#testbot", "Bob", "ping", 2, 1.2)) == {}                       # not ingested in time
     assert run(mt.heard("#testbot", "Alice", "ping", 2, 0)) == {}                       # waiting switched off
 
@@ -125,3 +134,17 @@ def test_heard_reads_route_and_observers_from_corescope(tmp_path):
         raise RuntimeError("CoreScope down")
     mt.cs = broken
     assert run(mt.heard("#testbot", "Alice", "ping", 2, 1)) == {}                       # never raises
+
+
+def test_pong_shows_own_signal_and_reach_and_drops_in_order():
+    from app.main import pong_text
+    h = {"via": "Hilltop > Downtown", "direct": {"name": "Valley", "snr": 7.5}, "relays": 8, "observers": 3}
+    full = "@[Alice] pong: 2 hops, via Hilltop > Downtown, heard by Valley at 7.5dB, 8 repeaters relayed, 3 observers"
+    assert pong_text("Alice", 2, h, 150, True) == full
+    assert pong_text("Alice", 2, h, 90, True) == "@[Alice] pong: 2 hops, heard by Valley at 7.5dB, 8 repeaters relayed, 3 observers"
+    assert pong_text("Alice", 2, h, 70, True) == "@[Alice] pong: 2 hops, heard by Valley at 7.5dB, 8 repeaters relayed"
+    assert pong_text("Alice", 2, h, 50, True) == "@[Alice] pong: 2 hops, heard by Valley at 7.5dB"
+    assert pong_text("Alice", 2, h, 25, True) == "@[Alice] pong: 2 hops"
+    assert pong_text("Al", 1, {"direct": {"name": "Valley", "snr": None}, "relays": 1}, 150, False) == \
+        "pong: 1 hop, heard by Valley, 1 repeater relayed"
+    assert pong_text("Al", 0, {"direct": {"name": "V", "snr": -3.0}}, 150, False) == "pong: direct, heard by V at -3dB"

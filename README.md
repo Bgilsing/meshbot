@@ -259,11 +259,16 @@ reaches the same list through the `mesh_channels` tool.
 
 Switch "'ping' command" on per channel (Channels tab) or for direct messages. A message that is only `ping`, `/ping`
 or `!ping` then gets one packet back, without a model call:
-`@[Sender] pong: 2 hops, via Hilltop > Downtown, 3 observers`.
+`@[Sender] pong: 2 hops, via Hilltop > Downtown, heard by Valley at 7.5dB, 8 repeaters relayed, 3 observers`.
 
 - The hop count is what the bot's own radio saw. With Mesh data tools on for the channel, the relays the ping came
   through and the number of observers that heard it come from CoreScope; the pong waits up to `ping_wait_s` for
   CoreScope to ingest the packet and goes out without them otherwise.
+- "heard by ... at ...dB" is the sender's own signal: the SNR at an observer that received their transmission
+  directly (the strongest, when several did). It is left out when no observer heard them first-hand, and the dB is
+  left out when that observer reports none. The bot's own SNR is never shown, since it only measures the last hop.
+- "repeaters relayed" counts the different repeaters that passed the ping on, across every copy any observer heard.
+- If it doesn't all fit in one packet, the route is dropped first, then observers, relays and the signal.
 - It follows the channel's mode and rate limits (only logged in shadow), and on an announce channel it answers
   without the bot being called. `ping_cooldown_s` (Settings > General) limits pongs per sender, so two bots can't
   ping-pong each other.

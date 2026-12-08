@@ -129,24 +129,30 @@ def ping_request(text: str, bot_name: str) -> bool:
 
 
 def pong_text(sender: str, hops: int | None, heard: dict, limit: int, mention: bool) -> str:
-    """'@[Alice] pong: 2 hops, via A > B, 3 observers' in at most `limit` bytes; the least important facts are
-    dropped first when it doesn't fit. No SNR: the bot's radio only ever measures the last hop to itself, which
-    says nothing about the sender."""
-    facts = []
+    """'@[Alice] pong: 2 hops, via A > B, heard by Hilltop at 7.5dB, 8 repeaters relayed, 3 observers' in at most
+    `limit` bytes; the least important facts are dropped first when it doesn't fit. The SNR is the sender's own
+    signal at an observer that heard them directly, never the bot's radio (that only measures its last hop)."""
+    facts = []   # (text, rank): when it doesn't fit, the highest rank goes first
     if hops is not None:
-        facts.append("direct" if hops == 0 else f"{hops} hop{'' if hops == 1 else 's'}")
+        facts.append(("direct" if hops == 0 else f"{hops} hop{'' if hops == 1 else 's'}", 0))
     if heard.get("via"):
-        facts.append(f"via {heard['via']}")
+        facts.append((f"via {heard['via']}", 4))
+    d = heard.get("direct") or {}
+    if d.get("name"):
+        facts.append((f"heard by {d['name']}" + (f" at {d['snr']:g}dB" if d.get("snr") is not None else ""), 1))
+    if heard.get("relays"):
+        n = heard["relays"]
+        facts.append((f"{n} repeater{'' if n == 1 else 's'} relayed", 2))
     if heard.get("observers"):
         n = heard["observers"]
-        facts.append(f"{n} observer{'' if n == 1 else 's'}")
+        facts.append((f"{n} observer{'' if n == 1 else 's'}", 3))
     for head in ([f"@[{sender}] pong"] if mention else []) + ["pong"]:
         keep = list(facts)
         while True:
-            text = head + (": " + ", ".join(keep) if keep else "")
+            text = head + (": " + ", ".join(t for t, _ in keep) if keep else "")
             if blen(text) <= limit or not keep:
                 break
-            keep.pop(1 if len(keep) > 2 else -1)  # the route first (longest), then from the end
+            keep.remove(max(keep, key=lambda f: f[1]))  # the route first (longest), the hop count last
         if blen(text) <= limit:
             return text
     return "pong"
