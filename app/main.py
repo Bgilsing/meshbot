@@ -85,6 +85,37 @@ def help_request(text: str, bot_name: str) -> bool:
     return bool(re.fullmatch(r"(?:[/!]?(?:help|commands|menu)(?: please)?|what can you do|\?)[\s.!?]*", t))
 
 
+def ping_request(text: str, bot_name: str) -> bool:
+    """True when the message is only a ping: "ping", "/ping", "!ping", "@Bot ping"."""
+    t = re.sub(r"^@?\[?" + re.escape(bot_name.lower()) + r"\]?[\s:,]*", "", (text or "").strip().lower())
+    return bool(re.fullmatch(r"[/!]?ping[\s.!?]*", t))
+
+
+def pong_text(sender: str, hops: int | None, snr: float | None, heard: dict, limit: int, mention: bool) -> str:
+    """'@[Alice] pong: 2 hops, SNR 7.5 dB, via A > B, 3 observers' in at most `limit` bytes; the least important
+    facts are dropped first when it doesn't fit."""
+    facts = []
+    if hops is not None:
+        facts.append("direct" if hops == 0 else f"{hops} hop{'' if hops == 1 else 's'}")
+    if snr is not None:
+        facts.append(f"SNR {snr:g} dB")
+    if heard.get("via"):
+        facts.append(f"via {heard['via']}")
+    if heard.get("observers"):
+        n = heard["observers"]
+        facts.append(f"{n} observer{'' if n == 1 else 's'}")
+    for head in ([f"@[{sender}] pong"] if mention else []) + ["pong"]:
+        keep = list(facts)
+        while True:
+            text = head + (": " + ", ".join(keep) if keep else "")
+            if blen(text) <= limit or not keep:
+                break
+            keep.pop(2 if len(keep) > 2 else -1)  # the route first (longest), then from the end
+        if blen(text) <= limit:
+            return text
+    return "pong"
+
+
 def status_label(status: str) -> str:
     """A feature request status as the public page names it ("approved" -> "Planned")."""
     return dict(GROUPS).get(status) or str(status).capitalize()
@@ -169,6 +200,7 @@ class Bot:
         self.engagement = E.Engagement(DATA / "engagement.json")
         self.last_activity = 0.0                           # last live message heard or sent (region collector)
         self.persona_last: dict[str, float] = {}           # node name (lower) -> time of its last persona line
+        self.ping_last: dict[str, float] = {}              # node name (lower) -> time of its last pong
         self.regions = RegionCollector(cfg, self.mesh, self.meshtools, DATA, bot_busy=self.busy_since)
         self.regions.on_request_done = self.region_request_done
         self.brain.region_hook = self.region_request
@@ -214,12 +246,18 @@ class Bot:
         if m is None:
             return
         log.info("[%s] %s: %s%s", name, inc.sender, inc.text, "" if inc.live else "  (backlog)")
-        if not inc.live or not may_answer(ch, inc.text, self.cfg.bot_name) or self.cfg.ignored(inc.sender):
+        if not inc.live or self.cfg.ignored(inc.sender):
+            return
+        ping = bool(ch.get("ping_command")) and ch.get("mode") != "off" and ping_request(inc.text, self.cfg.bot_name)
+        if not ping and not may_answer(ch, inc.text, self.cfg.bot_name):
             return
         self.gen[name] += 1
         old = self.timers.get(name)
         if old and not old.done():
             old.cancel()
+        if ping:  # a command, so it also answers on an announce channel without the bot being called
+            asyncio.create_task(self.ping_reply(name, m))
+            return
         page = self._page_wanted(name, inc.text)
         if page is not None:  # "more" (from anyone): send the next held page, no model call
             asyncio.create_task(self.next_page(name, m, page))
@@ -449,6 +487,8 @@ class Bot:
         """What 'help' answers: the capabilities here, the hamtools hint for hams, the public page link."""
         caps = T.capabilities({**ch, **self.cfg.tool_flags()})
         text = ("I can: " + "; ".join(caps) + ".") if caps else "I can answer questions from what I know."
+        if ch.get("ping_command"):
+            text += " 'ping' shows how your signal reached me."
         if "hamtools" in self.tools_here(ch) and callsign_in(sender):
             text += " Hams: ask for hamtools."
         base = str(self.cfg.value("features.public_url") or "").strip().rstrip("/")
@@ -481,6 +521,37 @@ class Bot:
                 out = await self._deliver(name, ch, trigger, out, reason)
                 self._engaged(ch, trigger.sender, out)
                 rec.update(out)
+            finally:
+                self._log_decision(rec, trigger.id)
+
+    async def ping_reply(self, name: str, trigger: Msg) -> None:
+        """Answer 'ping' with 'pong' and how the ping arrived (no model call). One pong per sender per
+        ping_cooldown_s; the route and observer count come from CoreScope when it has them in time."""
+        self.cfg.reload()
+        ch = self.conversation(name)
+        if not ch:
+            return
+        who, now = trigger.sender.lower(), time.time()
+        cool = float(self.cfg.value("ping_cooldown_s"))
+        if cool and now - self.ping_last.get(who, 0) < cool:
+            log.info("[%s] ping from %s ignored (cooldown)", name, trigger.sender)
+            return
+        self.ping_last[who] = now
+        heard = {}
+        if not ch.get("dm") and ch.get("mesh_data"):
+            heard = await self.meshtools.heard(name, trigger.sender, trigger.text, trigger.hops,
+                                               float(self.cfg.value("ping_wait_s")))
+        limit = part_budget(int(ch["packet_text_bytes"]), self.cfg.bot_name, 1, not ch.get("dm"))
+        text = pong_text(trigger.sender, trigger.hops, trigger.snr, heard, limit, mention=not ch.get("dm"))
+        reason = "ping (no model call)"
+        rec = {"time": datetime.now().astimezone().isoformat(timespec="seconds"), "channel": name,
+               "mode": ch.get("mode"), "eagerness": ch.get("eagerness"), "model": "", "fallback": False,
+               "attempts": [], "trigger": {"id": trigger.id, "sender": trigger.sender, "text": trigger.text},
+               "thread": [msg_dict(trigger)], "respond": True, "reason": reason, "parts_raw": [text], "raw": "",
+               "latency_s": round(time.time() - now, 2), "usage": {}, "error": None, "searches": [], "ping": True}
+        async with self.locks[name]:
+            try:
+                rec.update(await self._deliver(name, ch, trigger, {"parts": [text]}, reason))
             finally:
                 self._log_decision(rec, trigger.id)
 

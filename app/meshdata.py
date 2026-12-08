@@ -13,11 +13,14 @@ The model only ever supplies node names and filters, never URLs.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import time
 from collections import deque
 from datetime import datetime, timezone
+
+from urllib.parse import quote
 
 import httpx
 
@@ -396,6 +399,49 @@ class MeshTools:
             return str((await self.oh("stats")).get("public_key") or "").lower() == pk.lower()
         except T.ToolError:
             return False
+
+    async def heard(self, channel: str, sender: str, text: str, hops: int | None, wait: float) -> dict:
+        """How CoreScope saw a channel message just received: {"observers": n, "via": "A > B"} (keys only when
+        known). Polls for up to `wait` seconds, since CoreScope ingests a packet a few seconds after we hear it.
+        Never raises: no data just means an empty dict."""
+        out: dict = {}
+        if wait <= 0 or not str(self._m("corescope_url") or "").strip():
+            return out
+        end = time.monotonic() + wait
+        try:
+            while True:
+                r = await asyncio.wait_for(
+                    self.cs(f"/api/channels/{quote(channel, safe='')}/messages", {"limit": 10}, ttl=0),
+                    timeout=max(0.5, end - time.monotonic()))
+                hit = next((m for m in reversed(r.get("messages") or [])
+                            if str(m.get("sender") or "") == sender and str(m.get("text") or "") == text), None)
+                if hit:
+                    break
+                if time.monotonic() + 1 > end:
+                    return out
+                await asyncio.sleep(1)
+            if hit.get("observers"):
+                out["observers"] = len(set(hit["observers"]))
+            if hops and hit.get("packetHash"):
+                pkt = await asyncio.wait_for(self.cs(f"/api/packets/{hit['packetHash']}", ttl=0),
+                                             timeout=max(0.5, end - time.monotonic()))
+                home = ""
+                if self.cfg.openhop_api_key:
+                    home = str((await self.oh("stats")).get("public_key") or "").lower()
+                paths = []
+                for o in pkt.get("observations") or []:
+                    try:
+                        path = json.loads(o.get("path_json") or "[]")
+                    except (TypeError, ValueError):
+                        continue
+                    if len(path) == hops:
+                        paths.append((str(o.get("observer_id") or "").lower() != home, path))
+                if paths:  # the home observer's copy if there is one, else any copy with our hop count
+                    nodes = await self.nodes()
+                    out["via"] = " > ".join(self._names_by_prefix(nodes, h).strip() for h in sorted(paths)[0][1])
+        except Exception as e:
+            log.debug("ping route lookup failed: %s", e)
+        return out
 
     # ---------- hops ----------
     async def hops(self, name: str, live: bool, radio_ok: bool) -> tuple[str, dict]:

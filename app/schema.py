@@ -88,7 +88,11 @@ SIGNOFF = F("ham_signoff", "bool", "Sign off to hams", True,
             "General).")
 HELP_CMD = F("help_command", "bool", "'help' command", True,
              "'help' (or 'commands', 'menu', '?') lists what the bot can do here, without a model call.")
-CHANNEL_FIELDS += [SIGNOFF, HELP_CMD]
+PING_CMD = F("ping_command", "bool", "'ping' command", False,
+             "'ping' (or '/ping', '!ping') gets 'pong' with how the message arrived: hops, signal, the relays it "
+             "came through and how many observers heard it. No model call. On an announce channel it answers "
+             "without the bot being called.")
+CHANNEL_FIELDS += [SIGNOFF, HELP_CMD, PING_CMD]
 
 # Direct messages: one profile for every sender. Same meaning as the channel fields; blank model = Settings > Model.
 DIRECT_FIELDS = [
@@ -121,7 +125,7 @@ DIRECT_FIELDS = [
 DIRECT_FIELDS.append(F("profiles", "bool", "User profiles", True,
                        "People can ask the bot to remember their location, units and a line about themselves "
                        "(\"clear my profile\" forgets it). Used to personalize answers."))
-DIRECT_FIELDS += [SIGNOFF, HELP_CMD]
+DIRECT_FIELDS += [SIGNOFF, HELP_CMD, PING_CMD]
 
 SECTIONS = [
     {"id": "general", "title": "General", "prefix": "", "fields": [
@@ -134,6 +138,12 @@ SECTIONS = [
         F("signoff_text", "str", "Ham sign-off", ",73",
           "Added to the end of a reply to someone whose node name holds a callsign (where 'Sign off to hams' is "
           "on). Not added when the reply already ends in 73."),
+        F("ping_cooldown_s", "float", "Ping cooldown per sender (s)", 30,
+          "Shortest time between 'pong' replies to one sender (where the 'ping' command is on). Stops two bots "
+          "ping-ponging each other.", 0, 3600),
+        F("ping_wait_s", "float", "Ping: wait for route data (s)", 3,
+          "How long a 'pong' may wait for CoreScope to show the route and observers of the ping. 0 = answer at "
+          "once with hops and signal only.", 0, 15),
         F("heartbeat_url", "str", "Uptime Kuma push URL", "", "Optional. Pinged every 60 s while connected.",
           placeholder="http://uptime-kuma:3001/api/push/..."),
     ]},
