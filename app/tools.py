@@ -370,6 +370,11 @@ DEFS = {
         "parameters": {"type": "object", "properties": {
             "name": {"type": "string", "description": "Repeater name; omit for our home repeater"}},
             "required": []}},
+    "mesh_channels": {
+        "description": "The hashtag channels that are active on the local mesh: every channel with a recent post, "
+                       "most recently used first, with how long ago. For 'what channels are there / are active / "
+                       "should I join'.",
+        "parameters": {"type": "object", "properties": {}, "required": []}},
 }
 
 DEFS["request_feature"] = {
@@ -429,7 +434,8 @@ DEFS["scan_repeater"] = {
                                                       "prefix (at least 4 characters)"}},
         "required": ["repeater"]}}
 
-MESH_TOOLS = ("mesh_node", "mesh_nodes", "mesh_overview", "mesh_hops", "repeater_status", "repeater_neighbors")
+MESH_TOOLS = ("mesh_node", "mesh_nodes", "mesh_overview", "mesh_hops", "repeater_status", "repeater_neighbors",
+              "mesh_channels")
 
 
 def enabled_tools(channel: dict) -> list[str]:
@@ -465,6 +471,7 @@ HELP = {
     "weather": "Weather and alerts for any place: 'weather in 62701'",
     "callsign_lookup": "Ham callsign lookup: 'who is N0CALL?'",
     **{n: "Mesh info: nodes, repeaters, who's up, hops, coverage" for n in MESH_TOOLS},
+    "mesh_channels": "Active channels on the mesh: 'channels'",
     "send_advert": "Send the bot's advert so you can add it as a contact: 'send an advert'",
     "request_feature": "Ask for something new: if I can't do it, I log it for the developer",
     "add_feature_note": "Add detail to a feature request: 'add to #3: ...'",

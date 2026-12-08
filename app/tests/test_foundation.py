@@ -34,4 +34,4 @@ def test_distance_and_locate(monkeypatch):
 def test_every_tool_has_help():
     assert set(T.DEFS) <= set(T.HELP)
     caps = T.capabilities({"weather": True, "mesh_data": True, "web_search": True})
-    assert len(caps) == 3 and any("Weather" in c for c in caps)
+    assert len(caps) == 4 and any("Weather" in c for c in caps)

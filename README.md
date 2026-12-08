@@ -242,6 +242,19 @@ None of these add a packet to a reply, and only the opt-in channel tip is unsoli
   result by DM. A repeater answered within the last hour gets its stored answer straight away. Capped per sender per
   day and in total; requests the mesh never gets quiet enough for are dropped after `request_expire_h`.
 
+### Active channels
+
+With Mesh data tools on, `channels` (or `/channels`, "active channels") lists the hashtag channels that had a post in
+the last `channels_days` (90), most recently used first: `Active channels, last 90 days (12): #chat 2h, #wx 3d, ...`.
+It is answered without a model call and paged with "more"; asking in plain words ("which channels are active?")
+reaches the same list through the `mesh_channels` tool.
+
+- The data is CoreScope's channel activity (`/api/channels`), so it covers the channels CoreScope can decode (the
+  hashtag channels in its list) and goes back only as far as CoreScope keeps packets. Private channels never appear,
+  and message texts and senders are never shown.
+- Settings > Mesh data: the window, `channels_region` (region codes to count posts from), `channels_min_posts` (drop
+  channels heard only a few times), `channels_exclude` and `channels_max`.
+
 ### Ping
 
 Switch "'ping' command" on per channel (Channels tab) or for direct messages. A message that is only `ping`, `/ping`

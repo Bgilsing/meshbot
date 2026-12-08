@@ -85,6 +85,13 @@ def help_request(text: str, bot_name: str) -> bool:
     return bool(re.fullmatch(r"(?:[/!]?(?:help|commands|menu)(?: please)?|what can you do|\?)[\s.!?]*", t))
 
 
+def channels_request(text: str, bot_name: str) -> bool:
+    """True when the message only asks for the active channel list: "channels", "/channels", "active channels"."""
+    t = re.sub(r"^@?\[?" + re.escape(bot_name.lower()) + r"\]?[\s:,]*", "", (text or "").strip().lower())
+    return bool(re.fullmatch(r"(?:[/!]?channels(?: list)?|(?:list|active|show)(?: the)?(?: active)? channels)"
+                             r"(?: please)?[\s.!?]*", t))
+
+
 def ping_request(text: str, bot_name: str) -> bool:
     """True when the message is only a ping: "ping", "/ping", "!ping", "@Bot ping"."""
     t = re.sub(r"^@?\[?" + re.escape(bot_name.lower()) + r"\]?[\s:,]*", "", (text or "").strip().lower())
@@ -265,6 +272,9 @@ class Bot:
         if more_request(inc.text, self.cfg.bot_name) is not None and (
                 ch.get("dm") or self.cfg.bot_name.lower() in inc.text.lower()):
             asyncio.create_task(self.nothing_more(name, m))  # say so plainly; the model would invent a reason
+            return
+        if ch.get("mesh_data") and channels_request(inc.text, self.cfg.bot_name):
+            asyncio.create_task(self.channels_reply(name, m))  # from CoreScope's channel activity, no model call
             return
         if ch.get("help_command", True) and help_request(inc.text, self.cfg.bot_name):
             asyncio.create_task(self.help_reply(name, m))  # the list of what it can do, no model call
@@ -498,12 +508,18 @@ class Bot:
 
     async def help_reply(self, name: str, trigger: Msg) -> None:
         """Answer 'help' from settings alone (no model call), paged like a long answer."""
+        ch = self.conversation(name)
+        if ch:
+            await self._canned_reply(name, trigger, self.help_text(ch, trigger.sender), "help")
+
+    async def _canned_reply(self, name: str, trigger: Msg, text: str, kind: str) -> None:
+        """Send `text` as the answer to a command (help, channels...): no model call, paged like a long answer,
+        through the usual mode, caps and decision log (the record carries `kind`: True)."""
         async with self.locks[name]:
             self.cfg.reload()
             ch = self.conversation(name)
             if not ch:
                 return
-            text = self.help_text(ch, trigger.sender)
             npages = int(ch.get("more_pages") or 0)
             signoff = self.signoff(ch, trigger.sender, [text])
             pages = paginate([text], self.cfg.bot_name, int(ch["packet_text_bytes"]), int(ch["max_parts"]),
@@ -511,18 +527,27 @@ class Bot:
             out = self._sign({"parts": pages[0], **({"pages": pages} if len(pages) > 1 else {})}, signoff)
             out.pop("_last", None)
             self._hold_pages(name, out)
-            reason = "help (no model call)"
+            reason = f"{kind} (no model call)"
             rec = {"time": datetime.now().astimezone().isoformat(timespec="seconds"), "channel": name,
                    "mode": ch.get("mode"), "eagerness": ch.get("eagerness"), "model": "", "fallback": False,
                    "attempts": [], "trigger": {"id": trigger.id, "sender": trigger.sender, "text": trigger.text},
                    "thread": [msg_dict(trigger)], "respond": True, "reason": reason, "parts_raw": [text], "raw": "",
-                   "latency_s": 0, "usage": {}, "error": None, "searches": [], "help": True}
+                   "latency_s": 0, "usage": {}, "error": None, "searches": [], kind: True}
             try:
                 out = await self._deliver(name, ch, trigger, out, reason)
                 self._engaged(ch, trigger.sender, out)
                 rec.update(out)
             finally:
                 self._log_decision(rec, trigger.id)
+
+    async def channels_reply(self, name: str, trigger: Msg) -> None:
+        """Answer 'channels' with the active hashtag channels (no model call), paged like a long answer."""
+        try:
+            text, _ = await self.meshtools.active_channels()
+        except Exception as e:
+            log.warning("[%s] channel list unavailable: %s", name, e)
+            text = "I can't read the channel activity right now. Try again in a bit."
+        await self._canned_reply(name, trigger, text, "channels")
 
     async def ping_reply(self, name: str, trigger: Msg) -> None:
         """Answer 'ping' with 'pong' and how the ping arrived (no model call). One pong per sender per

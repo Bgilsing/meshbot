@@ -200,6 +200,16 @@ SECTIONS = [
         F("openhop_url", "str", "openHop URL", "http://127.0.0.1:8000",
           "openHop's web API. Needs the openHop API key in Secrets; only read-only endpoints are called."),
         F("cache_s", "float", "Cache (s)", 60, "Reuse fetched map data this long.", 0, 3600),
+        F("channels_days", "float", "Active channels: window (days)", 90,
+          "'channels' lists hashtag channels with a post in this many days, from CoreScope's channel activity. "
+          "CoreScope can't look back further than it keeps packets.", 1, 365),
+        F("channels_region", "str", "Active channels: regions", "",
+          "Comma-separated region (IATA) codes to count posts from. Blank = everything this CoreScope sees."),
+        F("channels_min_posts", "int", "Active channels: fewest posts", 1,
+          "Leave out channels CoreScope has counted fewer posts on than this. Raise it to drop channels from "
+          "far away that were only heard a few times.", 1, 100000),
+        F("channels_exclude", "list", "Active channels: leave out", [], "Channel names never listed, one per line."),
+        F("channels_max", "int", "Active channels: most listed", 40, "", 1, 200),
         F("online_minutes", "float", "Observer online window (min)", 15,
           "An observer counts as online if it was seen this recently.", 1, 1440),
         F("radio_max_per_hour", "int", "Radio queries / hour", 45,

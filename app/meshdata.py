@@ -400,6 +400,33 @@ class MeshTools:
         except T.ToolError:
             return False
 
+    async def active_channels(self) -> tuple[str, dict]:
+        """Hashtag channels with a post inside the window, most recent first: '#a 2h, #b 3d'. From CoreScope's
+        channel activity, so only channels it can decode (hashtag channels it knows) and only as far back as it
+        keeps packets. Message texts and senders are never shown."""
+        days, region = float(self._m("channels_days")), str(self._m("channels_region") or "").strip()
+        excl = {str(x).strip().lower() for x in self._m("channels_exclude") or []}
+        fewest = int(self._m("channels_min_posts"))
+        r = await self.cs("/api/channels", {"region": region} if region else None, ttl=300)
+        now, rows = time.time(), []
+        for c in (r.get("channels") if isinstance(r, dict) else r) or []:
+            name = str(c.get("name") or "").strip()
+            t = _ts(c.get("lastActivity"))
+            if not name.startswith("#") or name.lower() in excl or t is None or now - t > days * 86400:
+                continue
+            if int(c.get("messageCount") or 0) < fewest:
+                continue
+            rows.append((t, name))
+        rows.sort(reverse=True)
+        total, rows = len(rows), rows[:int(self._m("channels_max"))]
+        span = f"{days:g} day{'' if days == 1 else 's'}"
+        if not rows:
+            return f"No hashtag channel has had a post in the last {span}.", {"channels": 0}
+        text = (f"Active channels, last {span} ({total}): "
+                + ", ".join(f"{n} {ago(t, now).replace(' ago', '')}" for t, n in rows)
+                + (f" (+{total - len(rows)} more)" if total > len(rows) else "") + ".")
+        return text, {"channels": total}
+
     async def heard(self, channel: str, sender: str, text: str, hops: int | None, wait: float) -> dict:
         """How CoreScope saw a channel message just received: {"observers": n, "via": "A > B"} (keys only when
         known). Polls for up to `wait` seconds, since CoreScope ingests a packet a few seconds after we hear it.
@@ -612,6 +639,8 @@ class MeshTools:
                                          num("first_seen_within_h"), int(args.get("offset") or 0))
         if name == "mesh_overview":
             return await self.overview()
+        if name == "mesh_channels":
+            return await self.active_channels()
         if name == "mesh_hops":
             return await self.hops(target, bool(args.get("live")), radio_ok)
         if name == "repeater_status":

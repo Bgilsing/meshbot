@@ -129,7 +129,8 @@ def tool_rules(channel: dict, max_calls: int) -> str:
                  "a retry; never invent a cause such as permissions or a privilege level." if channel.get("radio_queries") else
                  "Radio queries are OFF here: named repeaters are answered from the network map only.")
         out.append("- Questions about the mesh itself (a node or repeater, who is up, last heard, hops, coverage, "
-                   "neighbors, our repeater, network activity): you MUST use the mesh tools, never guess. "
+                   "neighbors, our repeater, network activity, which channels are active): you MUST use the mesh "
+                   "tools, never guess. "
                    "'Our/your/the home repeater' = repeater_status or repeater_neighbors with no name. In the thread, "
                    "'(N hops)' after a sender's name means N repeaters relayed their message to you; '(direct)' "
                    "means you heard them with no repeater in between. "
