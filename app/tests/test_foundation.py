@@ -35,3 +35,23 @@ def test_every_tool_has_help():
     assert set(T.DEFS) <= set(T.HELP)
     caps = T.capabilities({"weather": True, "mesh_data": True, "web_search": True})
     assert len(caps) == 4 and any("Weather" in c for c in caps)
+
+
+def test_model_health_says_where_each_model_is_used(tmp_path, monkeypatch):
+    from .test_direct import make_bot
+    from .test_pipeline import CFG, FakeBrain
+    from app.brain import Brain
+    chans = [dict(c) for c in CFG["channels"]]
+    chans[0]["fallback_model"] = "old-fallback"                       # a leftover per-channel override
+    bot = make_bot(tmp_path, monkeypatch, FakeBrain(), {
+        "channels": chans, "llm": {**CFG.get("llm", {}), "model": "main", "fallback_model": "spare"},
+        "direct": {"model": "dm-model"}})
+    bot.brain = Brain(bot.cfg)
+    by = {m["model"]: m for m in bot.model_health()}
+    assert set(by) == {"main", "spare", "old-fallback", "dm-model"}
+    name = chans[0]["name"]
+    assert by["old-fallback"]["uses"] == [{"where": name, "role": "fallback", "own": True}]
+    assert {"where": "Direct messages", "role": "primary", "own": True} in by["dm-model"]["uses"]
+    assert {"where": name, "role": "primary", "own": False} in by["main"]["uses"]
+    assert all(u["where"] != name for u in by["spare"]["uses"])
+    assert {"where": "Direct messages", "role": "fallback", "own": False} in by["spare"]["uses"]

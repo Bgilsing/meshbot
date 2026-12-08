@@ -1612,19 +1612,27 @@ class Bot:
             await asyncio.sleep(300)
 
     def model_health(self) -> list[dict]:
-        """Every model any channel uses (primary/fallback), with failover state."""
+        """Every model in use (the defaults, each channel's and direct messages'), with where it is used and its
+        failover state. `uses` says which conversations name it and whether by their own setting or the default,
+        so a leftover per-channel override is easy to spot."""
         seen: dict[str, dict] = {}
-        chains = [self.brain.model_chain(None)] + [self.brain.model_chain(c) for c in self.cfg.channels()]
-        for chain in chains:
-            for i, m in enumerate(chain):
+        llm = self.cfg.section("llm")
+        places = [("", None)] + [(str(c["name"]), c) for c in self.cfg.channels()] \
+            + [("Direct messages", self.cfg.section("direct"))]
+        for where, c in places:
+            for i, m in enumerate(self.brain.model_chain(c)):
                 role = "primary" if i == 0 else "fallback"
-                e = seen.setdefault(m, {"model": m, "roles": set()})
+                e = seen.setdefault(m, {"model": m, "roles": set(), "uses": []})
                 e["roles"].add(role)
+                if where:
+                    own = bool(str((c or {}).get("model" if i == 0 else "fallback_model") or "").strip()) and \
+                        m != str(llm.get("model" if i == 0 else "fallback_model") or "").strip()
+                    e["uses"].append({"where": where, "role": role, "own": own})
         now = time.time()
         out = []
         for m, e in seen.items():
             h = self.brain.health.get(m, {})
-            out.append({"model": m, "roles": sorted(e["roles"], reverse=True), "ok": h.get("ok"),
+            out.append({"model": m, "roles": sorted(e["roles"], reverse=True), "uses": e["uses"], "ok": h.get("ok"),
                         "last_ok": h.get("last_ok"), "last_error": h.get("last_error"),
                         "error_time": h.get("error_time"),
                         "held_for_s": max(0, round(h.get("down_until", 0) - now))})

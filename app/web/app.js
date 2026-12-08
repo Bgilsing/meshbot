@@ -144,6 +144,19 @@ function directCard(s) {
 }
 
 // New repeater alerts: state plus a "Check now" button (same caps and modes as the scheduled check).
+// Where a model is used: "the default for ..." and, called out, the conversations that name it in their own settings.
+function modelUses(m) {
+  const uses = m.uses || [], bits = [];
+  for (const role of ["primary", "fallback"]) {
+    const dflt = uses.filter(u => u.role === role && !u.own).map(u => u.where);
+    const own = uses.filter(u => u.role === role && u.own).map(u => u.where);
+    if (dflt.length) bits.push(h("div", {}, `Default ${role} for ${dflt.join(", ")}`));
+    if (own.length) bits.push(h("div", {}, `Set as ${role} in the settings of: `, h("b", {}, own.join(", "))));
+  }
+  if (!uses.length) bits.push(h("div", {}, "Default model; no conversation uses it right now"));
+  return h("div", { class: "muted small" }, ...bits);
+}
+
 // Email: whether mail can go out, today's counts, the last error and a "send a test" box.
 function emailCard(m) {
   m = m || {};
@@ -293,6 +306,7 @@ TABS.dashboard = async main => {
             return h("div", { style: "margin-bottom:8px" },
               h("div", { class: "row" }, h("span", { class: "dot " + state }), h("b", {}, m.model),
                 h("span", { class: "muted small" }, m.roles.join(" + "))),
+              modelUses(m),
               h("div", { class: "muted small" },
                 m.held_for_s ? h("span", { style: "color:var(--bad)" }, `down: using fallback for ${Math.ceil(m.held_for_s / 60)} more min`)
                   : m.last_ok ? `ok ${ago(m.last_ok)}` : "not used yet",
@@ -824,7 +838,8 @@ TABS.channels = async main => {
           h("span", { class: "spacer" }),
           h("button", { class: "danger", onclick: () => { if (confirm(`Remove ${c.name}? (Save to apply)`)) { chans.splice(i, 1); draw(); } } }, "Remove")),
         secretRow,
-        h("details", { open: c._new || cf.some(f => c[f.key] != null) }, h("summary", {}, "Per-channel settings"),
+        h("details", { open: !!c._new }, h("summary", {}, "Per-channel settings",
+            h("span", { class: "muted small" }, (n => n ? ` (${n} set here, the rest inherited)` : " (all inherited)")(cf.filter(f => c[f.key] != null).length))),
           ...ctrls.map(([f, ctl]) => h("label", { class: "field" }, h("div", {}, f.label, h("div", { class: "help" }, f.help)), ctl.el))));
     }), h("div", { class: "row end" }, h("button", { onclick: () => refresh() }, "Discard changes"),
       h("button", { class: "primary", onclick: save }, "Save channels")));
